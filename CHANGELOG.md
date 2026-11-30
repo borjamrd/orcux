@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In `orcux window`, drag the line beside the sidebar or the right panel to make it wider or narrower; the width is kept.
 - The right panel lists, at its foot, the ports that the programs of your terminals listen on (`localhost:3000` and the worktree that serves it); a click opens it.
 - Tabs show what their agent calls the conversation, not only "claude"; a right click on one gives it a name of your own (`orcux tab rename`).
 - The first steps offer to import the worktrees you already had in your repos, made by hand or by another tool (`i`, or `orcux import --found`); nothing is moved.

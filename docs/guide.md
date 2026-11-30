@@ -27,6 +27,7 @@ Everything beyond the [README](../README.md). `orcux help` and `Opt+o` list ever
 | click on a tab, on `+` | show that tab, open a new one |
 | right click on a tab | give it a name; empty, it shows what its agent calls the conversation, or its program |
 | click on a port in the right panel | open it in the browser |
+| drag the line beside the sidebar or the right panel | make it wider or narrower; orcux keeps the width |
 | wheel | the terminal's history; any key goes back |
 | drag | select and copy; with Shift in programs that use the mouse |
 

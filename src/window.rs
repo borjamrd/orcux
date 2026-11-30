@@ -567,6 +567,8 @@ struct Window {
     spots: Vec<(u16, u16, Spot)>,
     dirty: bool,
     selection: Option<Selection>,
+    /// the sidebar or the rail being dragged wider or narrower: its pane, whether it is the rail, its width now
+    resizing: Option<(String, bool, u16)>,
     /// this client's name, once tmux told it
     me: String,
     /// the tabs of the shown worktree: asked when the layout or the tab bar change, not at every frame
@@ -575,7 +577,7 @@ struct Window {
 
 impl Window {
     fn new() -> Window {
-        Window { screens: HashMap::new(), places: vec![], expect: None, capture: (String::new(), vec![]), top: 1, size: (0, 0), spots: vec![], dirty: true, selection: None, me: String::new(), tabs: vec![] }
+        Window { screens: HashMap::new(), places: vec![], expect: None, capture: (String::new(), vec![]), top: 1, size: (0, 0), spots: vec![], dirty: true, selection: None, resizing: None, me: String::new(), tabs: vec![] }
     }
 
     /// The screen of that pane and its cursor at the same moment: one line, so tmux reads nothing in between.
@@ -779,6 +781,9 @@ impl Window {
 
     fn mouse(&mut self, link: &mut Link, m: &MouseEvent) -> Res<()> {
         let (col, row) = (m.column, m.row);
+        if self.resizing.is_some() || self.edge_at(col, row).is_some() {
+            return self.resize(link, m);
+        }
         // a selection follows the button wherever it goes, and ends where it is let go
         if matches!(m.kind, MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left))
             && let Some(owner) = self.selection.as_ref().and_then(|s| self.places.iter().find(|p| p.pane == s.pane)).cloned()
@@ -855,6 +860,57 @@ impl Window {
             let mut args = vec!["send-keys", "-H", "-t", &p.pane];
             args.extend(hex.iter().map(String::as_str));
             link.send(&args)?;
+        }
+        Ok(())
+    }
+
+    /// The sidebar or the rail whose inner edge is at this cell (its line, or the gap beside it): (pane, is the rail).
+    fn edge_at(&self, col: u16, row: u16) -> Option<(String, bool)> {
+        if self.places.iter().any(|p| p.popup.is_some()) {
+            return None;
+        }
+        self.places.iter().filter(|p| p.shown).find_map(|p| {
+            let r = self.rect(p);
+            let rail = match p.mark.as_str() {
+                SIDEBAR => false,
+                RAIL => true,
+                _ => return None,
+            };
+            let line = if rail { r.x } else { r.right().saturating_sub(1) };
+            let gap = if rail { r.x.checked_sub(1)? } else { r.right() };
+            ((row >= r.y && row < r.bottom()) && (col == line || col == gap)).then(|| (p.pane.clone(), rail))
+        })
+    }
+
+    /// Dragging the inner edge of the sidebar or the rail makes it wider or narrower; the width is kept on letting go.
+    /// The terminal between them keeps 40 columns at least.
+    fn resize(&mut self, link: &mut Link, m: &MouseEvent) -> Res<()> {
+        match (m.kind, self.resizing.clone()) {
+            (MouseEventKind::Down(MouseButton::Left), None) => {
+                if let Some((pane, rail)) = self.edge_at(m.column, m.row) {
+                    let width = self.places.iter().find(|p| p.pane == pane).map_or(0, |p| p.at.2);
+                    self.resizing = Some((pane, rail, width));
+                }
+            }
+            (MouseEventKind::Drag(MouseButton::Left), Some((pane, rail, now))) => {
+                let Some(p) = self.places.iter().find(|p| p.pane == pane) else { return Ok(()) };
+                let r = self.rect(p);
+                let want = if rail { r.right().saturating_sub(m.column) } else { (m.column + 1).saturating_sub(r.x) };
+                let other = self.places.iter().find(|q| q.shown && q.mark == if rail { SIDEBAR } else { RAIL }).map_or(0, |q| q.at.2 + 1);
+                let widest = self.size.0.saturating_sub(other + 41);
+                let narrowest = if rail { NARROWEST.1 } else { NARROWEST.0 };
+                let n = want.min(widest).max(narrowest);
+                if n != now {
+                    link.send(&["resize-pane", "-t", &pane, "-x", &n.to_string()])?;
+                    self.resizing = Some((pane, rail, n));
+                }
+            }
+            (MouseEventKind::Up(_), Some((_, rail, n))) => {
+                self.resizing = None;
+                std::thread::spawn(move || drop(keep_width(rail, n)));
+            }
+            // the wheel and the other buttons on an edge: nothing
+            _ => {}
         }
         Ok(())
     }
