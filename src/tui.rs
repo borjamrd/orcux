@@ -1257,7 +1257,7 @@ fn draw_rail(f: &mut Frame, c: &Cache, wts: &[Wt], sel: usize, active: bool, bus
         let mut lines = vec![Line::default(), Line::from(vec!["  ".into(), tr().ports_title.bold().fg(FOAM), fg(format!("  {}", ports.len()), MUTED)])];
         for (i, p) in ports.iter().take(shown).enumerate() {
             let name = p.wt.rsplit('/').next().unwrap_or(&p.wt);
-            lines.push(lr(w, vec![Span::styled(format!("  localhost:{}", p.port), Style::new().fg(FOAM).underlined()), fg(format!("  {}", p.program), MUTED)], vec![fg(format!(" {}  ", fit(name, 16)), MUTED)]));
+            lines.push(lr(w, vec!["  ".into(), Span::styled(format!("localhost:{}", p.port), Style::new().fg(FOAM).underlined()), fg(format!("  {}", p.program), MUTED)], vec![fg(format!(" {}  ", fit(name, 16)), MUTED)]));
             at.push((served.y + 2 + i as u16, p.port));
         }
         f.render_widget(Paragraph::new(lines), served);

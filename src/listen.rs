@@ -26,6 +26,10 @@ pub struct Ports {
 
 const EVERY: Duration = Duration::from_secs(4);
 
+/// Where the ports that the system hands out begin (IANA, and macOS). ponytail: Linux begins at 32768, so some
+/// of those still show there.
+const DYNAMIC: u16 = 49152;
+
 impl Ports {
     pub fn new() -> Ports {
         let long_ago = Instant::now() - Duration::from_secs(600);
@@ -54,6 +58,8 @@ impl Ports {
         self.asked = Instant::now();
         let mut list: Vec<Port> = sockets(&self.pids)
             .into_iter()
+            // a port the system chose (bind to 0) is one a program uses inside, as agents do, not one to open
+            .filter(|s| s.1 < DYNAMIC)
             .filter_map(|(pid, port, program)| Some(Port { wt: owner.get(&pid)?.clone(), port, program }))
             .collect();
         list.sort_by(|a, b| (&a.wt, a.port).cmp(&(&b.wt, b.port)));

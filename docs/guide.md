@@ -105,7 +105,7 @@ Worktrees share your computer, so two servers on port 3000 collide. Each termina
 | `ORCUX_SLOT`, `ORCUX_ID` | the number and the name of the worktree |
 | `COMPOSE_PROJECT_NAME` | so that Docker Compose keeps them apart |
 
-Use them in your scripts: `vite --port $ORCUX_PORT`. The right panel lists, at its foot, every port that a program of a terminal listens on, whatever the port, with its worktree; a click opens it. It looks again a few seconds after a terminal prints something, never while all are quiet. Ports that Docker publishes are Docker's, not the terminal's, and are not listed. Files that git ignores and you need in every worktree, such as `.env`, go in a `.worktreeinclude`: paths, or patterns as in `.gitignore` (`*.env`, `config/**/local.*`, `!keep.env`), copied when the worktree is made.
+Use them in your scripts: `vite --port $ORCUX_PORT`. The right panel lists, at its foot, every port that a program of a terminal listens on, whatever the port, with its worktree; a click opens it. It looks again a few seconds after a terminal prints something, never while all are quiet. Ports from 49152 up, which the system hands out to programs that need one inside, are left out. Ports that Docker publishes are Docker's, not the terminal's, and are not listed. Files that git ignores and you need in every worktree, such as `.env`, go in a `.worktreeinclude`: paths, or patterns as in `.gitignore` (`*.env`, `config/**/local.*`, `!keep.env`), copied when the worktree is made.
 
 ## Bringing work back
 
