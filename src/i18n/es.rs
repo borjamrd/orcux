@@ -235,6 +235,7 @@ pub static ES: Text = Text {
     group_going: "En curso",
     group_ready: "Listas",
     no_prs: "Sin PRs abiertas",
+    ports_title: "Puertos",
     asks_review: |who| format!("te pide revisión {who}"),
     draft: "borrador",
     draft_red: "borrador, CI falla",
