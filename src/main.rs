@@ -1025,7 +1025,7 @@ pub fn ensure_ui() -> Res<()> {
         Some(p) => p.0,
         None => {
             let cmd = format!("'{}' sidebar", exe.display());
-            let p = tmux(&["split-window", "-hb", "-l", "36", "-t", &format!("{UI}:"), "-P", "-F", "#{pane_id}", &cmd])?;
+            let p = tmux(&["split-window", "-hb", "-l", &widths().0.to_string(), "-t", &format!("{UI}:"), "-P", "-F", "#{pane_id}", &cmd])?;
             tmux(&["set-option", "-p", "-t", &p, "@orcux", SIDEBAR])?;
             p
         }
@@ -1046,12 +1046,31 @@ pub fn terminal_pane() -> Option<(String, String)> {
     ui_panes().into_iter().find(|p| p.1 != SIDEBAR && p.1 != RAIL)
 }
 
+/// The widths of the sidebar and the rail: 36 and 44, or what they were dragged to in `orcux window` (`widths`).
+pub fn widths() -> (u16, u16) {
+    let saved = fs::read_to_string(state_dir().join("widths")).unwrap_or_default();
+    let mut w = saved.split_whitespace().map(|x| x.parse::<u16>().ok());
+    (w.next().flatten().unwrap_or(36), w.next().flatten().unwrap_or(44))
+}
+
+/// The narrowest the sidebar and the rail may be dragged: below, their rows no longer fit.
+pub const NARROWEST: (u16, u16) = (24, 30);
+
+/// Keeps the width the sidebar or the rail was dragged to, so that it outlives a resize of the window and a restart.
+pub fn keep_width(rail: bool, n: u16) -> Res<()> {
+    let (side, prs) = widths();
+    let (side, prs) = if rail { (side, n.max(NARROWEST.1)) } else { (n.max(NARROWEST.0), prs) };
+    write_state("widths", &format!("{side} {prs}\n"))?;
+    pin(false)
+}
+
 /// tmux scales panes proportionally when the window changes size (e.g. on attach): keep both side panes fixed.
 /// A hook, not their own resize events, so that dragging a border by hand still works. `now` also resizes at once.
 fn pin(now: bool) -> Res<()> {
     let Some(side) = ui_pane(SIDEBAR) else { return Ok(()) };
-    let mut cmds = vec![format!("resize-pane -t {side} -x 36")];
-    cmds.extend(ui_pane(RAIL).map(|r| format!("resize-pane -t {r} -x 44")));
+    let (w, rail) = widths();
+    let mut cmds = vec![format!("resize-pane -t {side} -x {w}")];
+    cmds.extend(ui_pane(RAIL).map(|r| format!("resize-pane -t {r} -x {rail}")));
     tmux(&["set-hook", "-w", "-t", &side, "window-resized", &cmds.join(" ; ")])?;
     if now {
         for c in &cmds {
@@ -1076,7 +1095,7 @@ pub fn sync_rail() -> Res<()> {
         (true, None) => {
             let exe = env::current_exe().map_err(|e| e.to_string())?;
             let cmd = format!("'{}' rail", exe.display());
-            let p = tmux(&["split-window", "-hf", "-d", "-l", "44", "-t", &side, "-P", "-F", "#{pane_id}", &cmd])?;
+            let p = tmux(&["split-window", "-hf", "-d", "-l", &widths().1.to_string(), "-t", &side, "-P", "-F", "#{pane_id}", &cmd])?;
             tmux(&["set-option", "-p", "-t", &p, "@orcux", RAIL])?;
             pin(true)
         }
