@@ -1244,8 +1244,25 @@ fn pr_lines<'a>(p: &Pr, age: u64, w: u16) -> Vec<Line<'a>> {
 }
 
 /// Returns where each PR is on screen: (from, to, its index).
-/// The rail: the PRs, and below them the ports that the terminals serve. Returns where each PR and each port is.
-fn draw_rail(f: &mut Frame, c: &Cache, wts: &[Wt], sel: usize, active: bool, busy: bool, msg: &str, ports: &[listen::Port]) -> (Vec<(u16, u16, usize)>, Vec<(u16, u16)>) {
+/// What the rail draws: its PRs, which one is selected, whether it has the focus or is fetching, a message, and
+/// the ports that the terminals serve.
+#[derive(Clone, Copy)]
+struct RailView<'a> {
+    c: &'a Cache,
+    wts: &'a [Wt],
+    sel: usize,
+    active: bool,
+    busy: bool,
+    msg: &'a str,
+    ports: &'a [listen::Port],
+}
+
+/// Where each PR is (first row, end, which), and each port (row, port).
+type RailSpots = (Vec<(u16, u16, usize)>, Vec<(u16, u16)>);
+
+/// The rail: the PRs, and below them the ports that the terminals serve.
+fn draw_rail(f: &mut Frame, v: RailView) -> RailSpots {
+    let RailView { c, wts, sel, active, busy, msg, ports } = v;
     f.render_widget(Block::new().style(Style::new().bg(HULL).fg(FOAM)), f.area());
     let shown = ports.len().min(PORTS_SHOWN);
     let below = if shown == 0 { 0 } else { shown as u16 + 2 };
@@ -1497,7 +1514,7 @@ pub fn rail() -> Res<()> {
         }
         let (mut rows, mut served) = (vec![], vec![]);
         if let Err(e) = term.draw(|f| {
-            (rows, served) = draw_rail(f, &c, &wts, sel, focused, busy.is_some(), &msg, &ports.list);
+            (rows, served) = draw_rail(f, RailView { c: &c, wts: &wts, sel, active: focused, busy: busy.is_some(), msg: &msg, ports: &ports.list });
             edge(f, f.area().x);
         }) {
             break Err(e.to_string());
