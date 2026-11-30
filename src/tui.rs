@@ -1244,10 +1244,41 @@ fn pr_lines<'a>(p: &Pr, age: u64, w: u16) -> Vec<Line<'a>> {
 }
 
 /// Returns where each PR is on screen: (from, to, its index).
-fn draw_rail(f: &mut Frame, c: &Cache, wts: &[Wt], sel: usize, active: bool, busy: bool, msg: &str) -> Vec<(u16, u16, usize)> {
+/// What the rail draws: its PRs, which one is selected, whether it has the focus or is fetching, a message, and
+/// the ports that the terminals serve.
+#[derive(Clone, Copy)]
+struct RailView<'a> {
+    c: &'a Cache,
+    wts: &'a [Wt],
+    sel: usize,
+    active: bool,
+    busy: bool,
+    msg: &'a str,
+    ports: &'a [listen::Port],
+}
+
+/// Where each PR is (first row, end, which), and each port (row, port).
+type RailSpots = (Vec<(u16, u16, usize)>, Vec<(u16, u16)>);
+
+/// The rail: the PRs, and below them the ports that the terminals serve.
+fn draw_rail(f: &mut Frame, v: RailView) -> RailSpots {
+    let RailView { c, wts, sel, active, busy, msg, ports } = v;
     f.render_widget(Block::new().style(Style::new().bg(HULL).fg(FOAM)), f.area());
-    let [head, list, _, foot] = Layout::vertical([Constraint::Length(3), Constraint::Fill(1), Constraint::Length(1), Constraint::Length(2)]).areas(f.area());
+    let shown = ports.len().min(PORTS_SHOWN);
+    let below = if shown == 0 { 0 } else { shown as u16 + 2 };
+    let [head, list, served, _, foot] = Layout::vertical([Constraint::Length(3), Constraint::Fill(1), Constraint::Length(below), Constraint::Length(1), Constraint::Length(2)]).areas(f.area());
     let w = f.area().width;
+    let mut at = vec![];
+    if shown > 0 {
+        // a click opens it; the worktree whose terminal serves it, at the right
+        let mut lines = vec![Line::default(), Line::from(vec!["  ".into(), tr().ports_title.bold().fg(FOAM), fg(format!("  {}", ports.len()), MUTED)])];
+        for (i, p) in ports.iter().take(shown).enumerate() {
+            let name = p.wt.rsplit('/').next().unwrap_or(&p.wt);
+            lines.push(lr(w, vec!["  ".into(), Span::styled(format!("localhost:{}", p.port), Style::new().fg(FOAM).underlined()), fg(format!("  {}", p.program), MUTED)], vec![fg(format!(" {}  ", fit(name, 16)), MUTED)]));
+            at.push((served.y + 2 + i as u16, p.port));
+        }
+        f.render_widget(Paragraph::new(lines), served);
+    }
     let since = prs::now().saturating_sub(c.at);
     let when = match c.at {
         _ if busy => format!("{}  ", tr().updating),
@@ -1298,8 +1329,11 @@ fn draw_rail(f: &mut Frame, c: &Cache, wts: &[Wt], sel: usize, active: bool, bus
     } else {
         f.render_widget(Paragraph::new(format!(" {msg}")).wrap(Wrap { trim: true }).fg(CORAL), foot);
     }
-    rows.into_iter().zip(which).filter_map(|((a, b), i)| Some((a, b, i?))).collect()
+    (rows.into_iter().zip(which).filter_map(|((a, b), i)| Some((a, b, i?))).collect(), at)
 }
+
+/// The ports the rail lists; a count says how many more there are.
+const PORTS_SHOWN: usize = 6;
 
 /// Keys typed in the placeholder are for the sidebar.
 fn pass_on(k: KeyCode) {
@@ -1420,10 +1454,14 @@ pub fn welcome() -> Res<()> {
 }
 
 /// Waits until the rail has something to do: a key, or None to draw again.
-fn rail_input(wakes: &mut Wakes, binary: &Binary, focused: &mut bool, busy: bool) -> Option<Input> {
+fn rail_input(wakes: &mut Wakes, binary: &Binary, focused: &mut bool, busy: bool, ports: &mut listen::Ports) -> Option<Input> {
     let since = Instant::now();
+    // a terminal printed: a server may have started or stopped. Its ports are looked at a little later, and at
+    // most every few seconds; nothing is looked at while nothing prints
+    let mut news = false;
     loop {
         match wakes.next() {
+            Some(Wake::Tmux) => news = true,
             Some(Wake::Input(i)) => return Some(i),
             Some(Wake::Focus) => {
                 let was = std::mem::replace(focused, active());
@@ -1435,7 +1473,16 @@ fn rail_input(wakes: &mut Wakes, binary: &Binary, focused: &mut bool, busy: bool
             _ => {}
         }
         // the age of the PRs is told in steps of ten seconds
-        if wakes.tick() && (busy || wakes.changed() || binary.replaced() || since.elapsed().as_secs() >= 10) {
+        if !wakes.tick() {
+            continue;
+        }
+        if news && ports.due() {
+            news = false;
+            if ports.look() {
+                return None;
+            }
+        }
+        if busy || wakes.changed() || binary.replaced() || since.elapsed().as_secs() >= 10 {
             *focused = active();
             return None;
         }
@@ -1452,6 +1499,8 @@ pub fn rail() -> Res<()> {
     let (mut sel, mut msg, mut busy) = (0usize, String::new(), None::<thread::JoinHandle<()>>);
     let (mut wakes, binary) = (Wakes::start(), Binary::now());
     let mut focused = active();
+    let mut ports = listen::Ports::new();
+    ports.look();
     let res = loop {
         if binary.replaced() {
             execute!(stdout(), event::DisableMouseCapture).ok();
@@ -1463,18 +1512,25 @@ pub fn rail() -> Res<()> {
         if busy.as_ref().is_some_and(|b| b.is_finished()) {
             busy = None;
         }
-        let mut rows = vec![];
+        let (mut rows, mut served) = (vec![], vec![]);
         if let Err(e) = term.draw(|f| {
-            rows = draw_rail(f, &c, &wts, sel, focused, busy.is_some(), &msg);
+            (rows, served) = draw_rail(f, RailView { c: &c, wts: &wts, sel, active: focused, busy: busy.is_some(), msg: &msg, ports: &ports.list });
             edge(f, f.area().x);
         }) {
             break Err(e.to_string());
         }
         let view = |p: &Pr| popup(&format!("#{} {}", p.number, p.repo_name()), (100, 34), &["dialog", "view", &p.url]);
-        let k = match rail_input(&mut wakes, &binary, &mut focused, busy.is_some()) {
+        let k = match rail_input(&mut wakes, &binary, &mut focused, busy.is_some(), &mut ports) {
             None => continue,
             Some(Input::Key(k)) => k,
             Some(Input::Wheel { down }) => if down { KeyCode::Down } else { KeyCode::Up },
+            Some(Input::Click { row, .. }) if served.iter().any(|s| s.0 == row) => {
+                let port = served.iter().find(|s| s.0 == row).map_or(0, |s| s.1);
+                if let Err(e) = open_url(&format!("http://localhost:{port}")) {
+                    msg = e;
+                }
+                continue;
+            }
             Some(Input::Click { row, .. }) => match rows.iter().find(|r| (r.0..r.1).contains(&row)) {
                 Some(r) => {
                     sel = r.2;

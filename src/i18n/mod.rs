@@ -159,6 +159,8 @@ pub struct Text {
     pub group_going: &'static str,
     pub group_ready: &'static str,
     pub no_prs: &'static str,
+    /// above the ports that the terminals serve, in the rail
+    pub ports_title: &'static str,
     pub asks_review: fn(&str) -> String,
     pub draft: &'static str,
     pub draft_red: &'static str,
