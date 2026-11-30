@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - In `orcux window`, drag the line beside the sidebar or the right panel to make it wider or narrower; the width is kept.
 - The right panel lists, at its foot, the ports that the programs of your terminals listen on (`localhost:3000` and the worktree that serves it); a click opens it.
