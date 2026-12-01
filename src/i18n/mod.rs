@@ -138,6 +138,11 @@ pub struct Text {
     pub ask_close: (&'static str, &'static str),
     pub kept_rm: &'static str,
     pub kept_unregister: &'static str,
+    /// the box in the dialog that removes an imported worktree, and what it says once ticked
+    pub folder_box: &'static str,
+    pub kept_folder: &'static str,
+    pub hint_folder_key: &'static str,
+    pub folder_anyway: &'static str,
     pub kept_repo: &'static str,
     pub kept_close: &'static str,
     // sidebar, status bar and switcher
@@ -272,6 +277,7 @@ pub struct Text {
     pub lang_bad: fn(&str, &str) -> String,
     pub icons_now: fn(&str, &str) -> String,
     pub rm_dirty: fn(&str) -> String,
+    pub rm_main: fn(&str) -> String,
     pub rm_locked: fn(&str) -> String,
     pub rm_submodules: fn(&str) -> String,
     pub merge_moved: fn(&str) -> String,
@@ -416,6 +422,8 @@ mod tests {
                 assert!(keys(&k) <= 44, "{lang}: rail {k:?}");
             }
             assert!(width(t.k_yes) + width(t.k_no) + width(t.hint_choose) + width(t.hint_force_key) + 10 <= 60, "{lang}: choice");
+            assert!(width(t.k_yes) + width(t.k_no) + width(t.hint_choose) + width(t.hint_folder_key) + width(t.hint_force_key) + 12 <= 60, "{lang}: choice with a folder");
+            assert!(width(t.folder_box) + 4 <= 60 && width(t.kept_folder) <= 60 && width(t.folder_anyway) <= 24, "{lang}: folder");
             for s in [t.hint_new, t.tab_name_auto, t.import_intro, t.agent_own_hint, t.agent_add_hint, t.skill_why, t.step_project, t.step_then, t.review_kept, t.hint_opened, t.pr_dirty, t.pr_pushing, t.hint_rename, t.renaming, t.rename_moves, t.rename_imported, t.hint_pr, t.hint_force, t.hint_any, t.kept_rm, t.kept_unregister, t.kept_close, t.kept_repo, t.hint_add, t.fetching] {
                 assert!(width(s) <= 60, "{lang}: {s}");
             }

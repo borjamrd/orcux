@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Removing an imported worktree can delete its folder too: tick the box with space in the dialog of `d`, or `orcux rm <wt> --folder`. git deletes it, says no while it has changes (`D` forces), and keeps the branch.
+
 ## 0.5.1
 
 - The keys at the foot of the sidebar come in two groups: those of the selected worktree (new, child, rename, files, delete) and the general ones (switch, commands, add a project).

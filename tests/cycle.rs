@@ -454,4 +454,13 @@ fn worktrees_made_before_are_found_and_imported() {
     let ls = says(&any(&lab, &["ls"]));
     assert!(ls.contains("repo/one") && ls.contains("repo/two"), "{ls}");
     assert!(other.join("one").exists(), "nothing is moved");
+    // rm only forgets one; with --folder git deletes its folder too, and says no to changes without --force
+    assert!(any(&lab, &["rm", "one"]).status.success());
+    assert!(other.join("one").exists(), "rm alone keeps the folder");
+    fs::write(other.join("two").join("new"), "x").unwrap();
+    assert!(!any(&lab, &["rm", "two", "--folder"]).status.success());
+    assert!(other.join("two").exists(), "changes keep it");
+    assert!(any(&lab, &["rm", "two", "--folder", "--force"]).status.success());
+    assert!(!other.join("two").exists(), "--folder deletes it");
+    assert!(git(&repo, &["branch", "--list", "two"]).contains("two"), "the branch is kept");
 }
