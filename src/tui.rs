@@ -2106,15 +2106,20 @@ pub(crate) fn draw_dialog(term: &mut ratatui::DefaultTerminal, lines: Vec<Line>,
 /// A dialog that asks yes or no, with one of them already chosen: Enter takes it, y and n answer, arrows change it,
 /// any other key is no.
 pub(crate) fn draw_choice(term: &mut ratatui::DefaultTerminal, lines: Vec<Line>, yes: bool, extra: &str) -> Res<()> {
+    draw_choice_as(term, lines, yes, extra, false)
+}
+
+/// `draw_choice` whose yes takes something that cannot come back: chosen, it is red.
+pub(crate) fn draw_choice_as(term: &mut ratatui::DefaultTerminal, lines: Vec<Line>, yes: bool, extra: &str, danger: bool) -> Res<()> {
     term.draw(|f| {
         let area = f.area().inner(Margin::new(1, 0));
         let [body, foot] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
-        let button = |text: &str, on: bool| {
+        let button = |text: &str, on: bool, red: bool| {
             let s = format!(" {text} ");
-            if on { s.bold().fg(HULL).bg(FOAM) } else { s.fg(MUTED).bg(WAKE) }
+            if on { s.bold().fg(HULL).bg(if red { CORAL } else { FOAM }) } else { s.fg(MUTED).bg(WAKE) }
         };
-        let mut hint = vec![button(tr().k_yes, yes), " ".into(), button(tr().k_no, !yes), fg(format!("   {}", tr().hint_choose), MUTED)];
+        let mut hint = vec![button(tr().k_yes, yes, danger), " ".into(), button(tr().k_no, !yes, false), fg(format!("   {}", tr().hint_choose), MUTED)];
         if !extra.is_empty() {
             hint.push(fg(format!("  {extra}"), MUTED));
         }
@@ -2566,23 +2571,53 @@ pub fn dialog_rm(w: &Wt) -> Res<()> {
     dialog(|term| {
         // deleting starts on "no": Enter by mistake must not take a worktree away
         let (mut err, mut yes) = (String::new(), false);
+        // an imported one: its folder too only when the box is ticked (space); git still says no to changes
+        let imported = w.at.is_some();
+        let (mut folder, mut why) = (false, None);
         loop {
-            let (ask, kept) = if w.at.is_some() {
-                (tr().ask_unregister, tr().kept_unregister)
-            } else {
-                (tr().ask_rm, tr().kept_rm)
+            let (ask, kept) = match (imported, folder) {
+                (true, false) => (tr().ask_unregister, tr().kept_unregister),
+                (true, true) => (tr().ask_unregister, tr().kept_folder),
+                _ => (tr().ask_rm, tr().kept_rm),
             };
-            let lines = |status: Line<'static>| vec![
-                Line::from(vec![ask.0.into(), w.id().bold().fg(FOAM), ask.1.into()]),
-                Line::from(kept).fg(MUTED),
-                Line::default(),
-                status,
-            ];
+            let failed = !err.is_empty(); // then git's own words say it
+            let lines = |status: Line<'static>| {
+                let mut l = vec![
+                    Line::from(vec![ask.0.into(), w.id().bold().fg(FOAM), ask.1.into()]),
+                    Line::from(kept).fg(MUTED),
+                ];
+                if imported {
+                    l.push(Line::default());
+                    l.push(if folder {
+                        Line::from(format!("[x] {}", tr().folder_box)).fg(CORAL)
+                    } else {
+                        Line::from(vec![fg("[ ] ", MUTED), tr().folder_box.fg(FOAM)])
+                    });
+                    if let (true, Some(why), false) = (folder, &why, failed) {
+                        l.push(Line::from(format!("{why}: {}", tr().folder_anyway)).fg(SIGNAL));
+                    }
+                }
+                l.extend([Line::default(), status]);
+                l
+            };
+            let ours = !imported || folder;
             let force = if err.is_empty() {
-                draw_choice(term, lines(Line::default()), yes, if w.at.is_some() { "" } else { tr().hint_force_key })?;
+                let extra = match (imported, ours) {
+                    (true, false) => tr().hint_folder_key.to_string(),
+                    (true, true) => format!("{}  {}", tr().hint_folder_key, tr().hint_force_key),
+                    _ => tr().hint_force_key.to_string(),
+                };
+                draw_choice_as(term, lines(Line::default()), yes, &extra, imported && folder)?;
                 match key()? {
                     None => continue,
-                    Some(KeyCode::Char('D')) if w.at.is_none() => true,
+                    Some(KeyCode::Char(' ')) if imported => {
+                        folder = !folder;
+                        if folder && why.is_none() {
+                            why = crate::keeps(w);
+                        }
+                        continue;
+                    }
+                    Some(KeyCode::Char('D')) if ours => true,
                     Some(k) => match chosen(k, &mut yes) {
                         None => continue,
                         Some(true) => false,
@@ -2594,12 +2629,12 @@ pub fn dialog_rm(w: &Wt) -> Res<()> {
                 draw_dialog(term, lines(Line::from(err.clone()).fg(CORAL)), tr().hint_force)?;
                 match key()? {
                     None => continue,
-                    Some(KeyCode::Char('D')) if w.at.is_none() => true,
+                    Some(KeyCode::Char('D')) if ours => true,
                     Some(_) => return Ok(()),
                 }
             };
             draw_dialog(term, lines(Line::from(tr().deleting).fg(CURRENT)), "")?;
-            match remove(w, force) {
+            match crate::remove_folder(w, force, folder) {
                 Ok(()) => return Ok(()),
                 Err(e) => err = short(&e), // e.g. dirty worktree: offer to force
             }

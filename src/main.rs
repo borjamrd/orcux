@@ -717,12 +717,18 @@ fn import(paths: &[&str], yes: bool) -> Res<()> {
 }
 
 pub fn remove(w: &Wt, force: bool) -> Res<()> {
-    remove_then(w, force, &config::trusted(&w.repo), || Ok(()))?;
+    remove_folder(w, force, false)
+}
+
+/// `folder`: also the folder of an imported one, through git like one made by orcux (never its teardown: its setup
+/// never ran). One made by orcux loses its folder anyway.
+pub fn remove_folder(w: &Wt, force: bool, folder: bool) -> Res<()> {
+    remove_then(w, force, folder, &config::trusted(&w.repo), || Ok(()))?;
     close_all(w)
 }
 
 /// Why git would refuse to delete it, seen before anything of it is taken down.
-fn keeps(w: &Wt) -> Option<String> {
+pub fn keeps(w: &Wt) -> Option<String> {
     let path = w.path();
     if git(&path, &["status", "--porcelain"]).is_ok_and(|s| !s.is_empty()) {
         return Some((tr().rm_dirty)(&w.id()));
@@ -736,15 +742,18 @@ fn keeps(w: &Wt) -> Option<String> {
 }
 
 /// `last` runs when it is sure that it can go, and right before it does; it can still say no.
-pub fn remove_then(w: &Wt, force: bool, config: &config::Config, last: impl Fn() -> Res<()>) -> Res<()> {
+pub fn remove_then(w: &Wt, force: bool, folder: bool, config: &config::Config, last: impl Fn() -> Res<()>) -> Res<()> {
     let path = w.path();
-    if w.at.is_some() || !w.repo.exists() {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
+    if (w.at.is_some() && !folder) || !w.repo.exists() {
         // imported, or of a repo that is not there any more: not ours to delete, not even with --force
         last()?;
     } else if path.exists() {
+        if real(&path) == real(&w.repo) {
+            return Err((tr().rm_main)(&w.id())); // only worktrees: the main checkout holds them all
+        }
         let p = path.to_str().ok_or(tr().non_utf8)?;
         // git would delete it with everything inside, also another worktree in an ignored folder
-        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
         let others = git(&w.repo, &["worktree", "list", "--porcelain"])?;
         let others = others.lines().filter_map(|l| l.strip_prefix("worktree ")).map(PathBuf::from).chain(load().into_iter().map(|w| w.path()));
         if let Some(inside) = others.map(|o| real(&o)).find(|o| *o != real(&path) && o.starts_with(real(&path))) {
@@ -754,7 +763,7 @@ pub fn remove_then(w: &Wt, force: bool, config: &config::Config, last: impl Fn()
         if !force && let Some(why) = keeps(w) {
             return Err(why);
         }
-        if let Err(e) = config::teardown(w, config) && !force {
+        if w.at.is_none() && let Err(e) = config::teardown(w, config) && !force {
             return Err(e);
         }
         last()?;
@@ -1716,7 +1725,7 @@ fn cli(a: &[&str]) -> Res<()> {
             println!("{}  {}  ORCUX_PORT={}", w.id(), w.path().display(), w.port());
             Ok(())
         }
-        ["rm", q, rest @ ..] => remove(&find(Some(q))?, rest.contains(&"--force")),
+        ["rm", q, rest @ ..] => remove_folder(&find(Some(q))?, rest.contains(&"--force"), rest.contains(&"--folder")),
         ["pr", q, rest @ ..] => {
             let w = find(Some(q))?;
             let p = prs::proposal(&w)?;

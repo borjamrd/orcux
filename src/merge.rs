@@ -118,7 +118,7 @@ pub fn run_plan(w: &Wt, p: &Plan) -> Res<()> {
         }
     }
     git(&w.repo, &["merge-base", "--is-ancestor", &tip, &to]).map_err(|_| tr().merge_failed)?;
-    remove_then(w, false, &config, stays).map_err(|e| (tr().merge_kept)(&p.into, &e))?;
+    remove_then(w, false, false, &config, stays).map_err(|e| (tr().merge_kept)(&p.into, &e))?;
     if w.at.is_none() {
         git(&w.repo, &["update-ref", "-d", &from, &tip]).ok(); // only if nothing was added to it
         git(&w.repo, &["config", "--remove-section", &format!("branch.{}", p.branch)]).ok();
