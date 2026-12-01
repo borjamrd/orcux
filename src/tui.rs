@@ -139,6 +139,33 @@ fn keys<'a>(pairs: &[(&'a str, &'a str)]) -> Line<'a> {
     Line::from(pairs.iter().flat_map(|(k, v)| [" ".into(), fg(*k, FOAM), fg(format!(" {v} "), MUTED)]).collect::<Vec<Span>>())
 }
 
+/// Key hints flowed into lines of `width` columns, never cutting a pair.
+pub(crate) fn keys_flow<'a>(width: usize, pairs: &[(&'a str, &'a str)]) -> Vec<Line<'a>> {
+    let mut lines: Vec<Vec<(&str, &str)>> = vec![vec![]];
+    let mut used = 0;
+    for &(k, v) in pairs {
+        let w = Span::raw(k).width() + Span::raw(v).width() + 3;
+        if used + w > width && !lines[lines.len() - 1].is_empty() {
+            lines.push(vec![]);
+            used = 0;
+        }
+        lines.last_mut().expect("one line at least").push((k, v));
+        used += w;
+    }
+    lines.iter().map(|p| keys(p)).collect()
+}
+
+/// The foot of the sidebar: the keys of the selected worktree, then the rest, each under its heading.
+fn sidebar_keys(width: usize) -> Vec<Line<'static>> {
+    let t = tr();
+    let head = |s: &'static str| Line::from(vec![" ".into(), s.bold().fg(MUTED)]);
+    let mut lines = vec![head(t.keys_worktree)];
+    lines.extend(keys_flow(width, &[("n", t.k_new), ("N", t.k_child), ("e", t.k_rename), ("f", t.k_files), ("d", t.k_delete)]));
+    lines.push(head(t.keys_general));
+    lines.extend(keys_flow(width, &[("Opt+w", t.k_switch), ("Opt+o", t.k_commands), ("A", t.k_project)]));
+    lines
+}
+
 /// " ×3" for a worktree with three tabs; nothing for one.
 fn times(tabs: usize) -> String {
     if tabs > 1 { format!(" ×{tabs}") } else { String::new() }
@@ -763,8 +790,10 @@ impl App {
         f.render_widget(Block::new().style(Style::new().bg(Color::Reset).fg(FOAM)), f.area()); // the terminal's own ground
         let sum = self.totals(f.area().width.saturating_sub(1) as usize);
         let lines = sum.len() as u16;
+        let hints = sidebar_keys(f.area().width.saturating_sub(1) as usize);
+        let tall = if self.files.is_some() { 2 } else { hints.len() as u16 };
         let [_, list, _, foot, _, below] = Layout::vertical([
-            Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1), Constraint::Length(2), Constraint::Length(1), Constraint::Length(lines),
+            Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1), Constraint::Length(tall), Constraint::Length(1), Constraint::Length(lines),
         ]).areas(f.area());
         let right = f.area().right().saturating_sub(1);
         f.render_widget(Paragraph::new(sum), Rect { width: below.width.saturating_sub(1), ..below });
@@ -805,11 +834,7 @@ impl App {
         let spans = blocks(f, list, items, self.active);
         *self.at.borrow_mut() = spans.into_iter().zip(owners).map(|((a, b), o)| (a, b, o)).collect();
         if self.msg.is_empty() {
-            let lines = vec![
-                keys(&[("n", tr().k_new), ("A", tr().k_add), ("d", tr().k_delete)]),
-                keys(&[("Opt+o", tr().k_commands), ("Opt+w", tr().k_switch)]),
-            ];
-            f.render_widget(Paragraph::new(lines), foot);
+            f.render_widget(Paragraph::new(hints), foot);
         } else {
             f.render_widget(Paragraph::new(self.msg.as_str()).wrap(Wrap { trim: true }).fg(CORAL), foot);
         }

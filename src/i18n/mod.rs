@@ -18,6 +18,13 @@ pub struct Text {
     pub k_new: &'static str,
     pub k_add: &'static str,
     pub k_delete: &'static str,
+    pub k_child: &'static str,
+    pub k_rename: &'static str,
+    pub k_files: &'static str,
+    pub k_project: &'static str,
+    /// headings of the keys at the foot of the sidebar: those of the selected worktree, and the rest
+    pub keys_worktree: &'static str,
+    pub keys_general: &'static str,
     pub k_commands: &'static str,
     pub k_switch: &'static str,
     pub k_move: &'static str,
@@ -388,9 +395,14 @@ mod tests {
             for (usage, desc) in t.commands.iter().flat_map(|g| g.1) {
                 assert!(width(usage) <= 40 && width(desc) <= 53, "{lang}: {usage}");
             }
+            // the foot of the sidebar at its usual width: two lines a group at most
             for k in [
-                vec![("n", t.k_new), ("A", t.k_add), ("d", t.k_delete)],
-                vec![("Opt+o", t.k_commands), ("Opt+w", t.k_switch)],
+                vec![("n", t.k_new), ("N", t.k_child), ("e", t.k_rename), ("f", t.k_files), ("d", t.k_delete)],
+                vec![("Opt+w", t.k_switch), ("Opt+o", t.k_commands), ("A", t.k_project)],
+            ] {
+                assert!(crate::tui::keys_flow(35, &k).len() <= 2, "{lang}: sidebar {k:?}");
+            }
+            for k in [
                 vec![("⏎", t.k_diff), ("c", t.k_only_changes)],
                 vec![("esc", t.k_back), ("Opt+o", t.k_commands)],
             ] {
