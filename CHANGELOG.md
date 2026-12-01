@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The keys at the foot of the sidebar come in two groups: those of the selected worktree (new, child, rename, files, delete) and the general ones (switch, commands, add a project).
+
 ## 0.5.0
 
 - In `orcux window`, drag the line beside the sidebar or the right panel to make it wider or narrower; the width is kept.
