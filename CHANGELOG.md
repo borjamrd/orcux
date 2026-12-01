@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
 - The keys at the foot of the sidebar come in two groups: those of the selected worktree (new, child, rename, files, delete) and the general ones (switch, commands, add a project).
 
