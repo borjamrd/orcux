@@ -68,4 +68,4 @@ orcux
 
 ![orcux: an agent creates three child worktrees with an agent each; they work, end one after the other, and the first agent sums up](docs/demo-agents.gif)
 
-More in the [guide](docs/guide.md). [MIT](LICENSE).
+More in the [guide](docs/guide.md). [Contributing](CONTRIBUTING.md). [MIT](LICENSE).

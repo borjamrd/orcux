@@ -68,4 +68,4 @@ orcux
 
 ![orcux: un agente crea tres worktrees hijos con un agente cada uno; trabajan, acaban uno tras otro y el primero lo resume](docs/demo-agents.gif)
 
-Más en la [guía](docs/guide.md) (en inglés). [MIT](LICENSE).
+Más en la [guía](docs/guide.md) (en inglés). [Contribuir](CONTRIBUTING.md) (en inglés). [MIT](LICENSE).
