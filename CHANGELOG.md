@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `/` among the files of a worktree (`f`) searches them by name or folder.
+- `CONTRIBUTING.md`.
+
 ## 0.4.0
 
 - `compose = docker-compose.yml` in `.orcux`: several worktrees run the same Docker Compose file at once, each on ports of its own; `PORT_<SERVICE>_<PORT>` tells where each one went.

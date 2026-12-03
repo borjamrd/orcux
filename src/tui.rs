@@ -344,6 +344,10 @@ struct FilesView {
     flipped: HashSet<String>,
     only: bool,
     sel: usize,
+    /// what is searched (`/`), and the row the tree was on
+    search: Option<(String, usize)>,
+    /// files that match it
+    found: usize,
     reading: Option<mpsc::Receiver<Res<files::Files>>>,
     read: Instant,
     wake: mpsc::Sender<Wake>,
@@ -351,7 +355,7 @@ struct FilesView {
 
 impl FilesView {
     fn new(wt: Wt, wake: mpsc::Sender<Wake>) -> FilesView {
-        let mut v = FilesView { wt, files: None, rows: vec![], flipped: HashSet::new(), only: false, sel: 0, reading: None, read: Instant::now(), wake };
+        let mut v = FilesView { wt, files: None, rows: vec![], flipped: HashSet::new(), only: false, sel: 0, search: None, found: 0, reading: None, read: Instant::now(), wake };
         v.start();
         v
     }
@@ -397,14 +401,54 @@ impl FilesView {
 
     fn rebuild(&mut self) {
         let at = self.rows.get(self.sel).map(|r| r.path.clone());
-        self.rows = match &self.files {
-            Some(Ok(f)) => files::rows(f, &self.flipped, self.only),
-            _ => vec![],
+        (self.rows, self.found) = match (&self.files, &self.search) {
+            (Some(Ok(f)), Some((q, _))) => files::find(f, q, self.only),
+            (Some(Ok(f)), None) => (files::rows(f, &self.flipped, self.only), 0),
+            _ => (vec![], 0),
         };
         if let Some(i) = at.and_then(|p| self.rows.iter().position(|r| r.path == p)) {
             self.sel = i;
         }
         self.sel = self.sel.min(self.rows.len().saturating_sub(1));
+    }
+
+    /// A key while searching: letters go to the query, so the list moves with the arrows. False for the keys that do
+    /// what they do in the tree.
+    fn type_search(&mut self, k: KeyCode) -> bool {
+        let Some((query, back)) = &mut self.search else { return false };
+        match k {
+            KeyCode::Char(c) => query.push(c),
+            KeyCode::Backspace => {
+                query.pop();
+            }
+            KeyCode::Esc => {
+                self.sel = *back;
+                self.search = None;
+                self.rows.clear(); // the tree goes back to where it was, not to the file found
+                self.rebuild();
+                return true;
+            }
+            KeyCode::Down => {
+                self.sel = (self.sel + 1).min(self.rows.len().saturating_sub(1));
+                return true;
+            }
+            KeyCode::Up => {
+                self.sel = self.sel.saturating_sub(1);
+                return true;
+            }
+            _ => return false,
+        }
+        self.rows.clear(); // another query: from the best match
+        self.sel = 0;
+        self.rebuild();
+        true
+    }
+
+    fn search(&mut self) {
+        self.search = Some((String::new(), self.sel));
+        self.rows.clear();
+        self.sel = 0;
+        self.rebuild();
     }
 
     fn flip(&mut self, path: String) {
@@ -417,8 +461,15 @@ impl FilesView {
     fn draw(&self, f: &mut Frame, area: Rect, foot: Rect, active: bool) -> Vec<(u16, u16, Option<usize>)> {
         let w = area.width;
         let mut at = vec![];
-        let [head, _, body] = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        let [head, input, _, body] = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Length(u16::from(self.search.is_some())), Constraint::Fill(1)]).areas(area);
+        if let Some((q, _)) = &self.search {
+            // the end of a long query stays in view
+            let label = format!(" {}: ", tr().search);
+            let room = (w as usize).saturating_sub(Span::raw(label.as_str()).width() + 2);
+            f.render_widget(Line::from(vec![fg(label, MUTED), fg(format!("{}▏", fit_end(q, room)), FOAM)]), input);
+        }
         let summary = match &self.files {
+            Some(Ok(_)) if self.search.is_some() => vec![fg(format!("{}  ", self.found), MUTED)],
             Some(Ok(x)) if !x.marks.is_empty() => {
                 let (n, a, d) = x.summary();
                 vec![fg(format!("{n}  "), MUTED), fg(format!("+{a} "), KELP), fg(format!("−{d} "), CORAL)]
@@ -431,23 +482,36 @@ impl FilesView {
         match &self.files {
             None => f.render_widget(note(tr().files_reading, MUTED), body),
             Some(Err(e)) => f.render_widget(note(&short(e), CORAL), body),
-            Some(Ok(_)) if self.rows.is_empty() => f.render_widget(note(if self.only { tr().files_clean } else { tr().files_none }, MUTED), body),
+            Some(Ok(_)) if self.rows.is_empty() => {
+                let t = match &self.search {
+                    Some((q, _)) if !q.is_empty() => tr().no_match,
+                    _ if self.only => tr().files_clean,
+                    _ => tr().files_none,
+                };
+                f.render_widget(note(t, MUTED), body)
+            }
             Some(Ok(_)) => {
-                let items = self.rows.iter().enumerate().map(|(i, r)| (vec![file_line(r, w)], i == self.sel)).collect();
+                let found = self.search.is_some();
+                let items = self.rows.iter().enumerate().map(|(i, r)| (vec![file_line(r, w, found)], i == self.sel)).collect();
                 at = blocks(f, body, items, active).into_iter().enumerate().map(|(i, (a, b))| (a, b, Some(i))).collect();
             }
         }
-        let lines = vec![
-            keys(&[("⏎", tr().k_diff), ("c", if self.only { tr().k_all_files } else { tr().k_only_changes })]),
-            keys(&[("esc", tr().k_back), ("Opt+o", tr().k_commands)]),
-        ];
+        let lines = if self.search.is_some() {
+            vec![keys(&[("↑/↓", tr().k_move), ("⏎", tr().k_diff)]), keys(&[("esc", tr().k_back)])]
+        } else {
+            vec![
+                keys(&[("⏎", tr().k_diff), ("/", tr().k_find), ("c", if self.only { tr().k_all_files } else { tr().k_only_changes })]),
+                keys(&[("esc", tr().k_back), ("Opt+o", tr().k_commands)]),
+            ]
+        };
         f.render_widget(Paragraph::new(lines), foot);
         at
     }
 }
 
-/// A file or a folder: its name, indented, and on the right what changed.
-fn file_line<'a>(r: &files::Item, width: u16) -> Line<'a> {
+/// A file or a folder: its name, indented, and on the right what changed. One found by a search has its folder
+/// after its name.
+fn file_line<'a>(r: &files::Item, width: u16, found: bool) -> Line<'a> {
     let color = |c: files::Change| match c {
         files::Change::Modified => SIGNAL,
         files::Change::Added | files::Change::Untracked => KELP,
@@ -479,7 +543,14 @@ fn file_line<'a>(r: &files::Item, width: u16) -> Line<'a> {
         let c = r.mark.map_or(FOAM, |m| color(m.change));
         let name = fg(fit(&r.name, room), c);
         let name = if r.mark.is_some_and(|m| m.change == files::Change::Deleted) { name.crossed_out() } else { name };
-        vec![fg(format!("{indent}  "), LINE), name]
+        let mut left = vec![fg(format!("{indent}  "), LINE), name];
+        if found && let Some((folder, _)) = r.path.rsplit_once('/') {
+            let room = room.saturating_sub(left[1].width() + 1);
+            if room > 3 {
+                left.push(fg(format!(" {}", fit_end(folder, room)), MUTED));
+            }
+        }
+        left
     };
     lr(width, left, right)
 }
@@ -941,11 +1012,15 @@ pub fn run() -> Res<()> {
         draw = true;
         app.msg.clear();
         if let Some(v) = &mut app.files {
+            if v.type_search(k) {
+                continue;
+            }
             let row = v.rows.get(v.sel).map(|r| (r.path.clone(), r.dir, r.open));
             match k {
                 KeyCode::Esc | KeyCode::Char('f') => app.files = None,
                 KeyCode::Char('j') | KeyCode::Down => v.sel = (v.sel + 1).min(v.rows.len().saturating_sub(1)),
                 KeyCode::Char('k') | KeyCode::Up => v.sel = v.sel.saturating_sub(1),
+                KeyCode::Char('/') => v.search(),
                 KeyCode::Char('c') => {
                     v.only = !v.only;
                     v.flipped.clear();

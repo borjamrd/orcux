@@ -134,6 +134,28 @@ pub struct Item {
     pub changed: usize,
 }
 
+/// How many files a search shows.
+// ponytail: the rest are found by typing more; drawing every file of a big repo on each key would lag
+pub const FOUND: usize = 200;
+
+/// The files with every word of `query` in their path, whatever the case, as a flat list: first those with all of
+/// them in their name. Also how many there are, of which only the first `FOUND` come.
+pub fn find(f: &Files, query: &str, only: bool) -> (Vec<Item>, usize) {
+    let query = query.to_lowercase();
+    let mut hits: Vec<(bool, &String)> = f.paths.iter().filter(|p| !only || f.marks.contains_key(*p)).filter_map(|p| {
+        let low = p.to_lowercase();
+        let name = low.rsplit('/').next().unwrap_or_default();
+        query.split_whitespace().all(|w| low.contains(w)).then(|| (!query.split_whitespace().all(|w| name.contains(w)), p))
+    }).collect();
+    hits.sort_by_key(|h| h.0); // stable: by path within each
+    let found = hits.len();
+    let items = hits.into_iter().take(FOUND).map(|(_, p)| {
+        let name = p.rsplit('/').next().unwrap_or_default().to_string();
+        Item { depth: 0, name, path: p.clone(), dir: false, open: false, mark: f.marks.get(p).copied(), changed: 0 }
+    }).collect();
+    (items, found)
+}
+
 #[derive(Default)]
 struct Node {
     dirs: BTreeMap<String, Node>,
@@ -218,5 +240,13 @@ mod tests {
         let flipped = HashSet::from(["src".to_string(), "docs".to_string()]);
         assert_eq!(names(&super::rows(&f, &flipped, false))[..2], ["docs", "  d.md"]);
         assert_eq!(names(&super::rows(&f, &HashSet::new(), true)), ["src", "  a.rs", "  new.rs", "moved.txt", "old.txt"]);
+
+        // a search reaches into closed folders; a match in the name goes before one in a folder
+        let paths = |q: &str, only| find(&f, q, only).0.into_iter().map(|i| i.path).collect::<Vec<_>>();
+        assert_eq!(paths("D", false), ["docs/d.md", "moved.txt", "old.txt", "src/deep/er/x.rs"]);
+        assert_eq!(paths("SRC .rs", false), ["src/a.rs", "src/deep/er/x.rs", "src/new.rs"]);
+        assert_eq!(paths("er", false), ["src/deep/er/x.rs"]);
+        assert_eq!(paths("src .rs", true), ["src/a.rs", "src/new.rs"]);
+        assert_eq!(find(&f, "nothing like it", false), (vec![], 0));
     }
 }
