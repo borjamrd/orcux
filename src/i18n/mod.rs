@@ -18,6 +18,13 @@ pub struct Text {
     pub k_new: &'static str,
     pub k_add: &'static str,
     pub k_delete: &'static str,
+    pub k_child: &'static str,
+    pub k_rename: &'static str,
+    pub k_files: &'static str,
+    pub k_project: &'static str,
+    /// headings of the keys at the foot of the sidebar: those of the selected worktree, and the rest
+    pub keys_worktree: &'static str,
+    pub keys_general: &'static str,
     pub k_commands: &'static str,
     pub k_switch: &'static str,
     pub k_move: &'static str,
@@ -55,6 +62,15 @@ pub struct Text {
     pub title_switch: &'static str,
     pub title_inbox: &'static str,
     pub title_agent: &'static str,
+    pub title_tab_name: &'static str,
+    pub tab_name_auto: &'static str,
+    pub title_import: &'static str,
+    pub step_import: fn(usize) -> String,
+    pub step_imported: fn(usize) -> String,
+    pub import_intro: &'static str,
+    pub import_none: &'static str,
+    pub k_toggle: &'static str,
+    pub k_import: &'static str,
     pub title_skill: &'static str,
     /// the first steps, on the empty screen the first time
     pub step_title: &'static str,
@@ -123,6 +139,11 @@ pub struct Text {
     pub ask_close: (&'static str, &'static str),
     pub kept_rm: &'static str,
     pub kept_unregister: &'static str,
+    /// the box in the dialog that removes an imported worktree, and what it says once ticked
+    pub folder_box: &'static str,
+    pub kept_folder: &'static str,
+    pub hint_folder_key: &'static str,
+    pub folder_anyway: &'static str,
     pub kept_repo: &'static str,
     pub kept_close: &'static str,
     // sidebar, status bar and switcher
@@ -151,6 +172,8 @@ pub struct Text {
     pub group_going: &'static str,
     pub group_ready: &'static str,
     pub no_prs: &'static str,
+    /// above the ports that the terminals serve, in the rail
+    pub ports_title: &'static str,
     pub asks_review: fn(&str) -> String,
     pub draft: &'static str,
     pub draft_red: &'static str,
@@ -255,6 +278,7 @@ pub struct Text {
     pub lang_bad: fn(&str, &str) -> String,
     pub icons_now: fn(&str, &str) -> String,
     pub rm_dirty: fn(&str) -> String,
+    pub rm_main: fn(&str) -> String,
     pub rm_locked: fn(&str) -> String,
     pub rm_submodules: fn(&str) -> String,
     pub merge_moved: fn(&str) -> String,
@@ -378,9 +402,14 @@ mod tests {
             for (usage, desc) in t.commands.iter().flat_map(|g| g.1) {
                 assert!(width(usage) <= 40 && width(desc) <= 53, "{lang}: {usage}");
             }
+            // the foot of the sidebar at its usual width: two lines a group at most
             for k in [
-                vec![("n", t.k_new), ("A", t.k_add), ("d", t.k_delete)],
-                vec![("Opt+o", t.k_commands), ("Opt+w", t.k_switch)],
+                vec![("n", t.k_new), ("N", t.k_child), ("e", t.k_rename), ("f", t.k_files), ("d", t.k_delete)],
+                vec![("Opt+w", t.k_switch), ("Opt+o", t.k_commands), ("A", t.k_project)],
+            ] {
+                assert!(crate::tui::keys_flow(35, &k).len() <= 2, "{lang}: sidebar {k:?}");
+            }
+            for k in [
                 vec![("⏎", t.k_diff), ("/", t.k_find), ("c", t.k_only_changes)],
                 vec![("↑/↓", t.k_move), ("⏎", t.k_diff)],
                 vec![("esc", t.k_back), ("Opt+o", t.k_commands)],
@@ -395,7 +424,9 @@ mod tests {
                 assert!(keys(&k) <= 44, "{lang}: rail {k:?}");
             }
             assert!(width(t.k_yes) + width(t.k_no) + width(t.hint_choose) + width(t.hint_force_key) + 10 <= 60, "{lang}: choice");
-            for s in [t.hint_new, t.agent_own_hint, t.agent_add_hint, t.skill_why, t.step_project, t.step_then, t.review_kept, t.hint_opened, t.pr_dirty, t.pr_pushing, t.hint_rename, t.renaming, t.rename_moves, t.rename_imported, t.hint_pr, t.hint_force, t.hint_any, t.kept_rm, t.kept_unregister, t.kept_close, t.kept_repo, t.hint_add, t.fetching] {
+            assert!(width(t.k_yes) + width(t.k_no) + width(t.hint_choose) + width(t.hint_folder_key) + width(t.hint_force_key) + 12 <= 60, "{lang}: choice with a folder");
+            assert!(width(t.folder_box) + 4 <= 60 && width(t.kept_folder) <= 60 && width(t.folder_anyway) <= 24, "{lang}: folder");
+            for s in [t.hint_new, t.tab_name_auto, t.import_intro, t.agent_own_hint, t.agent_add_hint, t.skill_why, t.step_project, t.step_then, t.review_kept, t.hint_opened, t.pr_dirty, t.pr_pushing, t.hint_rename, t.renaming, t.rename_moves, t.rename_imported, t.hint_pr, t.hint_force, t.hint_any, t.kept_rm, t.kept_unregister, t.kept_close, t.kept_repo, t.hint_add, t.fetching] {
                 assert!(width(s) <= 60, "{lang}: {s}");
             }
             for s in [t.label_repo, t.label_parent, t.label_name, t.label_branch, t.label_port, t.label_title] {

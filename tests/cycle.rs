@@ -391,8 +391,9 @@ fn the_first_time_shows_the_first_steps() {
     assert!(repos.lines().any(|l| Path::new(l).ends_with("repo")), "{repos}");
     // hidden with x, for good
     lab.tmux(&["-L", "outer", "send-keys", "-t", "o", "x"]);
+    // the key goes through the placeholder to the sidebar, which writes it; the screen may be halfway through a redraw
+    until("they are hidden for good", || lab.dir.join("home/.local/state/orcux/onboarded").exists());
     until("they are hidden", || !screen().contains("○  n"));
-    assert!(lab.dir.join("home/.local/state/orcux/onboarded").exists());
 }
 
 #[test]
@@ -432,4 +433,34 @@ fn another_machine_through_ssh() {
     assert_eq!(calls.len(), 3, "{calls:?}");
     assert!(calls[0].starts_with("-t -- box exec \"$SHELL\" -lc ") && calls[0].contains("orcux") && calls[0].contains("ls"), "{calls:?}");
     assert!(calls[1].contains("install.sh | sh") && calls[2] == calls[0], "{calls:?}");
+}
+
+#[test]
+fn worktrees_made_before_are_found_and_imported() {
+    let Some(lab) = ready() else { return };
+    let repo = lab.dir.join("repo");
+    // worktrees made by hand, or by any other tool: git knows them all
+    let other = lab.dir.join("elsewhere");
+    git(&repo, &["worktree", "add", "-q", "-b", "one", other.join("one").to_str().unwrap()]);
+    git(&repo, &["worktree", "add", "-q", "-b", "two", other.join("two").to_str().unwrap()]);
+    git(&repo, &["worktree", "add", "-q", "-b", "gone", other.join("gone").to_str().unwrap()]);
+    fs::remove_dir_all(other.join("gone")).unwrap();
+    assert!(any(&lab, &["new", "mine", "--repo", repo.to_str().unwrap()]).status.success());
+    let found = says(&any(&lab, &["import", "--found"]));
+    assert_eq!(found.lines().count(), 2, "{found}");
+    assert!(found.contains("one") && found.contains("two") && !found.contains("mine") && !found.contains("gone"), "{found}");
+    assert!(any(&lab, &["import", "--found", "--yes"]).status.success());
+    assert_eq!(says(&any(&lab, &["import", "--found"])).trim(), "");
+    let ls = says(&any(&lab, &["ls"]));
+    assert!(ls.contains("repo/one") && ls.contains("repo/two"), "{ls}");
+    assert!(other.join("one").exists(), "nothing is moved");
+    // rm only forgets one; with --folder git deletes its folder too, and says no to changes without --force
+    assert!(any(&lab, &["rm", "one"]).status.success());
+    assert!(other.join("one").exists(), "rm alone keeps the folder");
+    fs::write(other.join("two").join("new"), "x").unwrap();
+    assert!(!any(&lab, &["rm", "two", "--folder"]).status.success());
+    assert!(other.join("two").exists(), "changes keep it");
+    assert!(any(&lab, &["rm", "two", "--folder", "--force"]).status.success());
+    assert!(!other.join("two").exists(), "--folder deletes it");
+    assert!(git(&repo, &["branch", "--list", "two"]).contains("two"), "the branch is kept");
 }

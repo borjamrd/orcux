@@ -139,6 +139,33 @@ fn keys<'a>(pairs: &[(&'a str, &'a str)]) -> Line<'a> {
     Line::from(pairs.iter().flat_map(|(k, v)| [" ".into(), fg(*k, FOAM), fg(format!(" {v} "), MUTED)]).collect::<Vec<Span>>())
 }
 
+/// Key hints flowed into lines of `width` columns, never cutting a pair.
+pub(crate) fn keys_flow<'a>(width: usize, pairs: &[(&'a str, &'a str)]) -> Vec<Line<'a>> {
+    let mut lines: Vec<Vec<(&str, &str)>> = vec![vec![]];
+    let mut used = 0;
+    for &(k, v) in pairs {
+        let w = Span::raw(k).width() + Span::raw(v).width() + 3;
+        if used + w > width && !lines[lines.len() - 1].is_empty() {
+            lines.push(vec![]);
+            used = 0;
+        }
+        lines.last_mut().expect("one line at least").push((k, v));
+        used += w;
+    }
+    lines.iter().map(|p| keys(p)).collect()
+}
+
+/// The foot of the sidebar: the keys of the selected worktree, then the rest, each under its heading.
+fn sidebar_keys(width: usize) -> Vec<Line<'static>> {
+    let t = tr();
+    let head = |s: &'static str| Line::from(vec![" ".into(), s.bold().fg(MUTED)]);
+    let mut lines = vec![head(t.keys_worktree)];
+    lines.extend(keys_flow(width, &[("n", t.k_new), ("N", t.k_child), ("e", t.k_rename), ("f", t.k_files), ("d", t.k_delete)]));
+    lines.push(head(t.keys_general));
+    lines.extend(keys_flow(width, &[("Opt+w", t.k_switch), ("Opt+o", t.k_commands), ("A", t.k_project)]));
+    lines
+}
+
 /// " ×3" for a worktree with three tabs; nothing for one.
 fn times(tabs: usize) -> String {
     if tabs > 1 { format!(" ×{tabs}") } else { String::new() }
@@ -834,8 +861,10 @@ impl App {
         f.render_widget(Block::new().style(Style::new().bg(Color::Reset).fg(FOAM)), f.area()); // the terminal's own ground
         let sum = self.totals(f.area().width.saturating_sub(1) as usize);
         let lines = sum.len() as u16;
+        let hints = sidebar_keys(f.area().width.saturating_sub(1) as usize);
+        let tall = if self.files.is_some() { 2 } else { hints.len() as u16 };
         let [_, list, _, foot, _, below] = Layout::vertical([
-            Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1), Constraint::Length(2), Constraint::Length(1), Constraint::Length(lines),
+            Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1), Constraint::Length(tall), Constraint::Length(1), Constraint::Length(lines),
         ]).areas(f.area());
         let right = f.area().right().saturating_sub(1);
         f.render_widget(Paragraph::new(sum), Rect { width: below.width.saturating_sub(1), ..below });
@@ -876,11 +905,7 @@ impl App {
         let spans = blocks(f, list, items, self.active);
         *self.at.borrow_mut() = spans.into_iter().zip(owners).map(|((a, b), o)| (a, b, o)).collect();
         if self.msg.is_empty() {
-            let lines = vec![
-                keys(&[("n", tr().k_new), ("A", tr().k_add), ("d", tr().k_delete)]),
-                keys(&[("Opt+o", tr().k_commands), ("Opt+w", tr().k_switch)]),
-            ];
-            f.render_widget(Paragraph::new(lines), foot);
+            f.render_widget(Paragraph::new(hints), foot);
         } else {
             f.render_widget(Paragraph::new(self.msg.as_str()).wrap(Wrap { trim: true }).fg(CORAL), foot);
         }
@@ -1089,6 +1114,7 @@ pub fn run() -> Res<()> {
                 }
             }
             KeyCode::Char('a') => app.popup(tr().title_agent, (64, 14), &["dialog", "agent"]),
+            KeyCode::Char('i') => app.popup(tr().title_import, (84, 18), &["dialog", "import"]),
             KeyCode::Char('s') if first_steps().is_some() => app.popup(tr().title_skill, DIALOG, &["dialog", "skill"]),
             KeyCode::Char('x') if first_steps().is_some() => { write_state("onboarded", "").ok(); }
             KeyCode::Char('P') => if let Some(Row::Wt(w, _)) = app.selected() {
@@ -1318,10 +1344,41 @@ fn pr_lines<'a>(p: &Pr, age: u64, w: u16) -> Vec<Line<'a>> {
 }
 
 /// Returns where each PR is on screen: (from, to, its index).
-fn draw_rail(f: &mut Frame, c: &Cache, wts: &[Wt], sel: usize, active: bool, busy: bool, msg: &str) -> Vec<(u16, u16, usize)> {
+/// What the rail draws: its PRs, which one is selected, whether it has the focus or is fetching, a message, and
+/// the ports that the terminals serve.
+#[derive(Clone, Copy)]
+struct RailView<'a> {
+    c: &'a Cache,
+    wts: &'a [Wt],
+    sel: usize,
+    active: bool,
+    busy: bool,
+    msg: &'a str,
+    ports: &'a [listen::Port],
+}
+
+/// Where each PR is (first row, end, which), and each port (row, port).
+type RailSpots = (Vec<(u16, u16, usize)>, Vec<(u16, u16)>);
+
+/// The rail: the PRs, and below them the ports that the terminals serve.
+fn draw_rail(f: &mut Frame, v: RailView) -> RailSpots {
+    let RailView { c, wts, sel, active, busy, msg, ports } = v;
     f.render_widget(Block::new().style(Style::new().bg(HULL).fg(FOAM)), f.area());
-    let [head, list, _, foot] = Layout::vertical([Constraint::Length(3), Constraint::Fill(1), Constraint::Length(1), Constraint::Length(2)]).areas(f.area());
+    let shown = ports.len().min(PORTS_SHOWN);
+    let below = if shown == 0 { 0 } else { shown as u16 + 2 };
+    let [head, list, served, _, foot] = Layout::vertical([Constraint::Length(3), Constraint::Fill(1), Constraint::Length(below), Constraint::Length(1), Constraint::Length(2)]).areas(f.area());
     let w = f.area().width;
+    let mut at = vec![];
+    if shown > 0 {
+        // a click opens it; the worktree whose terminal serves it, at the right
+        let mut lines = vec![Line::default(), Line::from(vec!["  ".into(), tr().ports_title.bold().fg(FOAM), fg(format!("  {}", ports.len()), MUTED)])];
+        for (i, p) in ports.iter().take(shown).enumerate() {
+            let name = p.wt.rsplit('/').next().unwrap_or(&p.wt);
+            lines.push(lr(w, vec!["  ".into(), Span::styled(format!("localhost:{}", p.port), Style::new().fg(FOAM).underlined()), fg(format!("  {}", p.program), MUTED)], vec![fg(format!(" {}  ", fit(name, 16)), MUTED)]));
+            at.push((served.y + 2 + i as u16, p.port));
+        }
+        f.render_widget(Paragraph::new(lines), served);
+    }
     let since = prs::now().saturating_sub(c.at);
     let when = match c.at {
         _ if busy => format!("{}  ", tr().updating),
@@ -1372,8 +1429,11 @@ fn draw_rail(f: &mut Frame, c: &Cache, wts: &[Wt], sel: usize, active: bool, bus
     } else {
         f.render_widget(Paragraph::new(format!(" {msg}")).wrap(Wrap { trim: true }).fg(CORAL), foot);
     }
-    rows.into_iter().zip(which).filter_map(|((a, b), i)| Some((a, b, i?))).collect()
+    (rows.into_iter().zip(which).filter_map(|((a, b), i)| Some((a, b, i?))).collect(), at)
 }
+
+/// The ports the rail lists; a count says how many more there are.
+const PORTS_SHOWN: usize = 6;
 
 /// Keys typed in the placeholder are for the sidebar.
 fn pass_on(k: KeyCode) {
@@ -1393,7 +1453,8 @@ fn pass_on(k: KeyCode) {
 /// what is there, not by having been seen.
 pub fn first_steps() -> Option<Vec<(bool, &'static str, String)>> {
     let wts = load();
-    if !wts.is_empty() || state_dir().join("onboarded").exists() {
+    // imported ones do not end them: the first worktree that orcux makes does
+    if wts.iter().any(|w| w.at.is_none()) || state_dir().join("onboarded").exists() {
         return None;
     }
     let repos = repos();
@@ -1403,7 +1464,16 @@ pub fn first_steps() -> Option<Vec<(bool, &'static str, String)>> {
     };
     let agent = if work::agent_chosen() { (true, "a", (tr().step_agent_done)(&work::default_agent())) } else { (false, "a", tr().step_agent.to_string()) };
     let skill = (agent::shared_skill().exists(), "s", tr().step_skill.to_string());
-    Some(vec![project, agent, skill, (false, "n", tr().step_worktree.to_string())])
+    let mut steps = vec![project];
+    // worktrees that other tools, or the person, already made in these repos
+    let (found, imported) = (found_worktrees().len(), wts.iter().filter(|w| w.at.is_some()).count());
+    if found > 0 {
+        steps.push((false, "i", (tr().step_import)(found)));
+    } else if imported > 0 {
+        steps.push((true, "i", (tr().step_imported)(imported)));
+    }
+    steps.extend([agent, skill, (false, "n", tr().step_worktree.to_string())]);
+    Some(steps)
 }
 
 pub fn welcome() -> Res<()> {
@@ -1484,10 +1554,14 @@ pub fn welcome() -> Res<()> {
 }
 
 /// Waits until the rail has something to do: a key, or None to draw again.
-fn rail_input(wakes: &mut Wakes, binary: &Binary, focused: &mut bool, busy: bool) -> Option<Input> {
+fn rail_input(wakes: &mut Wakes, binary: &Binary, focused: &mut bool, busy: bool, ports: &mut listen::Ports) -> Option<Input> {
     let since = Instant::now();
+    // a terminal printed: a server may have started or stopped. Its ports are looked at a little later, and at
+    // most every few seconds; nothing is looked at while nothing prints
+    let mut news = false;
     loop {
         match wakes.next() {
+            Some(Wake::Tmux) => news = true,
             Some(Wake::Input(i)) => return Some(i),
             Some(Wake::Focus) => {
                 let was = std::mem::replace(focused, active());
@@ -1499,7 +1573,16 @@ fn rail_input(wakes: &mut Wakes, binary: &Binary, focused: &mut bool, busy: bool
             _ => {}
         }
         // the age of the PRs is told in steps of ten seconds
-        if wakes.tick() && (busy || wakes.changed() || binary.replaced() || since.elapsed().as_secs() >= 10) {
+        if !wakes.tick() {
+            continue;
+        }
+        if news && ports.due() {
+            news = false;
+            if ports.look() {
+                return None;
+            }
+        }
+        if busy || wakes.changed() || binary.replaced() || since.elapsed().as_secs() >= 10 {
             *focused = active();
             return None;
         }
@@ -1516,6 +1599,8 @@ pub fn rail() -> Res<()> {
     let (mut sel, mut msg, mut busy) = (0usize, String::new(), None::<thread::JoinHandle<()>>);
     let (mut wakes, binary) = (Wakes::start(), Binary::now());
     let mut focused = active();
+    let mut ports = listen::Ports::new();
+    ports.look();
     let res = loop {
         if binary.replaced() {
             execute!(stdout(), event::DisableMouseCapture).ok();
@@ -1527,18 +1612,25 @@ pub fn rail() -> Res<()> {
         if busy.as_ref().is_some_and(|b| b.is_finished()) {
             busy = None;
         }
-        let mut rows = vec![];
+        let (mut rows, mut served) = (vec![], vec![]);
         if let Err(e) = term.draw(|f| {
-            rows = draw_rail(f, &c, &wts, sel, focused, busy.is_some(), &msg);
+            (rows, served) = draw_rail(f, RailView { c: &c, wts: &wts, sel, active: focused, busy: busy.is_some(), msg: &msg, ports: &ports.list });
             edge(f, f.area().x);
         }) {
             break Err(e.to_string());
         }
         let view = |p: &Pr| popup(&format!("#{} {}", p.number, p.repo_name()), (100, 34), &["dialog", "view", &p.url]);
-        let k = match rail_input(&mut wakes, &binary, &mut focused, busy.is_some()) {
+        let k = match rail_input(&mut wakes, &binary, &mut focused, busy.is_some(), &mut ports) {
             None => continue,
             Some(Input::Key(k)) => k,
             Some(Input::Wheel { down }) => if down { KeyCode::Down } else { KeyCode::Up },
+            Some(Input::Click { row, .. }) if served.iter().any(|s| s.0 == row) => {
+                let port = served.iter().find(|s| s.0 == row).map_or(0, |s| s.1);
+                if let Err(e) = open_url(&format!("http://localhost:{port}")) {
+                    msg = e;
+                }
+                continue;
+            }
             Some(Input::Click { row, .. }) => match rows.iter().find(|r| (r.0..r.1).contains(&row)) {
                 Some(r) => {
                     sel = r.2;
@@ -2089,15 +2181,20 @@ pub(crate) fn draw_dialog(term: &mut ratatui::DefaultTerminal, lines: Vec<Line>,
 /// A dialog that asks yes or no, with one of them already chosen: Enter takes it, y and n answer, arrows change it,
 /// any other key is no.
 pub(crate) fn draw_choice(term: &mut ratatui::DefaultTerminal, lines: Vec<Line>, yes: bool, extra: &str) -> Res<()> {
+    draw_choice_as(term, lines, yes, extra, false)
+}
+
+/// `draw_choice` whose yes takes something that cannot come back: chosen, it is red.
+pub(crate) fn draw_choice_as(term: &mut ratatui::DefaultTerminal, lines: Vec<Line>, yes: bool, extra: &str, danger: bool) -> Res<()> {
     term.draw(|f| {
         let area = f.area().inner(Margin::new(1, 0));
         let [body, foot] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
-        let button = |text: &str, on: bool| {
+        let button = |text: &str, on: bool, red: bool| {
             let s = format!(" {text} ");
-            if on { s.bold().fg(HULL).bg(FOAM) } else { s.fg(MUTED).bg(WAKE) }
+            if on { s.bold().fg(HULL).bg(if red { CORAL } else { FOAM }) } else { s.fg(MUTED).bg(WAKE) }
         };
-        let mut hint = vec![button(tr().k_yes, yes), " ".into(), button(tr().k_no, !yes), fg(format!("   {}", tr().hint_choose), MUTED)];
+        let mut hint = vec![button(tr().k_yes, yes, danger), " ".into(), button(tr().k_no, !yes, false), fg(format!("   {}", tr().hint_choose), MUTED)];
         if !extra.is_empty() {
             hint.push(fg(format!("  {extra}"), MUTED));
         }
@@ -2314,6 +2411,77 @@ fn selected(l: Line<'_>, width: u16) -> Line<'_> {
     l
 }
 
+/// The worktrees that git knows in the registered repos and orcux does not: all chosen, space leaves one out, Enter
+/// imports them where they are (nothing is moved).
+pub fn dialog_import() -> Res<()> {
+    let found = found_worktrees();
+    let branch = |p: &Path| git(p, &["branch", "--show-current"]).unwrap_or_default();
+    let rows: Vec<(PathBuf, String)> = found.into_iter().map(|p| { let b = branch(&p); (p, b) }).collect();
+    let mut chosen = vec![true; rows.len()];
+    let (mut sel, mut done) = (0usize, None::<usize>);
+    dialog(|term| loop {
+        term.draw(|f| {
+            let [head, list, foot] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(f.area());
+            let text = match done { Some(n) => (tr().imported)(n), None if rows.is_empty() => tr().import_none.to_string(), None => tr().import_intro.to_string() };
+            f.render_widget(Line::from(fg(format!(" {text}"), if done.is_some() { KELP } else { MUTED })), head);
+            let w = f.area().width;
+            let lines: Vec<Line> = rows.iter().enumerate().map(|(i, (p, b))| {
+                let mark = if chosen[i] { "☑" } else { "☐" };
+                let l = lr(w, vec![fg(format!(" {mark} "), CURRENT), fg(tilde(p), FOAM)], vec![fg(format!("{b} "), MUTED)]);
+                if i == sel { selected(l, w) } else { l }
+            }).collect();
+            f.render_widget(Paragraph::new(lines), list);
+            let k: &[(&str, &str)] = if done.is_some() || rows.is_empty() { &[("esc", tr().k_close)] } else { &[("↑/↓", tr().k_move), ("space", tr().k_toggle), ("⏎", tr().k_import), ("esc", tr().k_close)] };
+            f.render_widget(keys(k), foot);
+        }).map_err(|e| e.to_string())?;
+        let Some(k) = key()? else { continue };
+        if done.is_some() || rows.is_empty() {
+            return Ok(());
+        }
+        match k {
+            KeyCode::Esc => return Ok(()),
+            KeyCode::Down | KeyCode::Char('j') => sel = (sel + 1).min(rows.len() - 1),
+            KeyCode::Up | KeyCode::Char('k') => sel = sel.saturating_sub(1),
+            KeyCode::Char(' ') => chosen[sel] = !chosen[sel],
+            KeyCode::Enter => {
+                let take: Vec<PathBuf> = rows.iter().zip(&chosen).filter(|(_, c)| **c).map(|(r, _)| r.0.clone()).collect();
+                done = Some(import_quiet(&take)?);
+            }
+            _ => {}
+        }
+    })
+}
+
+/// The name of a tab, written over the one it shows now; empty, it goes back to the automatic one (what its agent calls
+/// the conversation, or its program).
+pub fn dialog_tab_name(q: &str) -> Res<()> {
+    let (w, n) = target(q)?;
+    let pane = pane_at(&w, n)?;
+    let now = panes().into_iter().find(|p| p.pane == pane).map(|p| p.label()).unwrap_or_default();
+    dialog(|term| {
+        let (mut name, mut err) = (now.clone(), String::new());
+        loop {
+            let lines = vec![
+                Line::from(vec![tag(tr().label_name).fg(MUTED), format!("{name}▏").into()]),
+                Line::from(tr().tab_name_auto).fg(MUTED),
+                Line::default(),
+                Line::from(err.clone()).fg(CORAL),
+            ];
+            draw_dialog(term, lines, tr().hint_rename)?;
+            match key()? {
+                Some(KeyCode::Esc) => return Ok(()),
+                Some(KeyCode::Backspace) => { name.pop(); }
+                Some(KeyCode::Char(c)) => name.push(c),
+                Some(KeyCode::Enter) => match name_tab(&pane, &name) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => err = short(&e),
+                },
+                _ => {}
+            }
+        }
+    })
+}
+
 /// The skill where other agents look, after a yes: it is the person's home.
 pub fn dialog_skill() -> Res<()> {
     dialog(|term| {
@@ -2478,23 +2646,53 @@ pub fn dialog_rm(w: &Wt) -> Res<()> {
     dialog(|term| {
         // deleting starts on "no": Enter by mistake must not take a worktree away
         let (mut err, mut yes) = (String::new(), false);
+        // an imported one: its folder too only when the box is ticked (space); git still says no to changes
+        let imported = w.at.is_some();
+        let (mut folder, mut why) = (false, None);
         loop {
-            let (ask, kept) = if w.at.is_some() {
-                (tr().ask_unregister, tr().kept_unregister)
-            } else {
-                (tr().ask_rm, tr().kept_rm)
+            let (ask, kept) = match (imported, folder) {
+                (true, false) => (tr().ask_unregister, tr().kept_unregister),
+                (true, true) => (tr().ask_unregister, tr().kept_folder),
+                _ => (tr().ask_rm, tr().kept_rm),
             };
-            let lines = |status: Line<'static>| vec![
-                Line::from(vec![ask.0.into(), w.id().bold().fg(FOAM), ask.1.into()]),
-                Line::from(kept).fg(MUTED),
-                Line::default(),
-                status,
-            ];
+            let failed = !err.is_empty(); // then git's own words say it
+            let lines = |status: Line<'static>| {
+                let mut l = vec![
+                    Line::from(vec![ask.0.into(), w.id().bold().fg(FOAM), ask.1.into()]),
+                    Line::from(kept).fg(MUTED),
+                ];
+                if imported {
+                    l.push(Line::default());
+                    l.push(if folder {
+                        Line::from(format!("[x] {}", tr().folder_box)).fg(CORAL)
+                    } else {
+                        Line::from(vec![fg("[ ] ", MUTED), tr().folder_box.fg(FOAM)])
+                    });
+                    if let (true, Some(why), false) = (folder, &why, failed) {
+                        l.push(Line::from(format!("{why}: {}", tr().folder_anyway)).fg(SIGNAL));
+                    }
+                }
+                l.extend([Line::default(), status]);
+                l
+            };
+            let ours = !imported || folder;
             let force = if err.is_empty() {
-                draw_choice(term, lines(Line::default()), yes, if w.at.is_some() { "" } else { tr().hint_force_key })?;
+                let extra = match (imported, ours) {
+                    (true, false) => tr().hint_folder_key.to_string(),
+                    (true, true) => format!("{}  {}", tr().hint_folder_key, tr().hint_force_key),
+                    _ => tr().hint_force_key.to_string(),
+                };
+                draw_choice_as(term, lines(Line::default()), yes, &extra, imported && folder)?;
                 match key()? {
                     None => continue,
-                    Some(KeyCode::Char('D')) if w.at.is_none() => true,
+                    Some(KeyCode::Char(' ')) if imported => {
+                        folder = !folder;
+                        if folder && why.is_none() {
+                            why = crate::keeps(w);
+                        }
+                        continue;
+                    }
+                    Some(KeyCode::Char('D')) if ours => true,
                     Some(k) => match chosen(k, &mut yes) {
                         None => continue,
                         Some(true) => false,
@@ -2506,12 +2704,12 @@ pub fn dialog_rm(w: &Wt) -> Res<()> {
                 draw_dialog(term, lines(Line::from(err.clone()).fg(CORAL)), tr().hint_force)?;
                 match key()? {
                     None => continue,
-                    Some(KeyCode::Char('D')) if w.at.is_none() => true,
+                    Some(KeyCode::Char('D')) if ours => true,
                     Some(_) => return Ok(()),
                 }
             };
             draw_dialog(term, lines(Line::from(tr().deleting).fg(CURRENT)), "")?;
-            match remove(w, force) {
+            match crate::remove_folder(w, force, folder) {
                 Ok(()) => return Ok(()),
                 Err(e) => err = short(&e), // e.g. dirty worktree: offer to force
             }
@@ -2619,7 +2817,7 @@ mod tests {
         // both are drawn on the row of a worktree
         let pr = [State::Failed, State::Waiting, State::Done].map(|s| look(s).0);
         for a in [Agent::Question, Agent::Permission, Agent::Failed, Agent::Done] {
-            let p = Pane { pane: "%1".into(), wt: "r/w".into(), tab: 1, on: true, busy: false, cmd: "claude".into(), agent: Some((a, 0)), mark: String::new(), title: String::new(), session: String::new(), shell: false, activity: 0 };
+            let p = Pane { pane: "%1".into(), wt: "r/w".into(), tab: 1, on: true, busy: false, cmd: "claude".into(), name: String::new(), agent: Some((a, 0)), mark: String::new(), title: String::new(), session: String::new(), shell: false, activity: 0 };
             assert!(!pr.contains(&look(p.look()).0), "{a:?}");
         }
     }
@@ -2637,4 +2835,15 @@ mod tests {
         assert_eq!(fit_end("src/lib/a.ts", 6), "…/a.ts");
         assert_eq!((fit("abc", 3), fit("abcd", 3), fit("abcd", 0)), ("abc".into(), "ab…".into(), String::new()));
     }
+    #[test]
+    fn tab_labels() {
+        let p = |cmd: &str, title: &str, name: &str, shell: bool| Pane { pane: "%1".into(), wt: "r/w".into(), tab: 1, on: true, busy: false, cmd: cmd.into(), name: name.into(), agent: None, mark: String::new(), title: title.into(), session: String::new(), shell, activity: 0 };
+        assert_eq!(p("2.1.332", "✳ Preguntas diarias de oposiciones", "", false).label(), "Preguntas diarias de oposic…");
+        assert_eq!(p("2.1.332", "◐ Estado actual", "", false).label(), "Estado actual");
+        assert_eq!(p("2.1.332", "✳ Estado", "mío", false).label(), "mío");
+        assert_eq!(p("zsh", "Instagram", "", true).label(), "zsh");
+        assert_eq!(p("pnpm", "pnpm run dev", "", false).label(), "pnpm");
+        assert_eq!(p("2.1.332", "host.local", "", false).label(), "host.local");
+    }
+
 }

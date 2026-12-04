@@ -6,7 +6,7 @@
 
 Varios agentes de código a la vez, cada uno en su propio worktree de git. Ultra rápido, ultra ligero, en la terminal que ya usas.
 
-![orcux: a la izquierda los worktrees con lo que hacen sus agentes, en el centro la terminal del agente, a la derecha tus pull requests; Opt+r va directo al agente que pregunta, un diff se comenta línea a línea y se pasa a su agente, y su pull request queda a una tecla](docs/demo.gif)
+[![orcux: a la izquierda los worktrees con lo que hacen sus agentes, en el centro la terminal del agente, a la derecha tus pull requests; Opt+r va directo al agente que pregunta, un diff se comenta línea a línea y se pasa a su agente, y su pull request queda a una tecla](docs/demo.gif)](https://github.com/user-attachments/assets/47a6ea4d-1c29-4ccb-bc28-0276deb9de7a)
 
 - **Un worktree por tarea**: rama, carpeta, terminal y 100 puertos propios, con una tecla.
 - **Mira quién te necesita**: trabajando `●`, pregunta `?`, ha fallado `!`, ha terminado `■`. Una tecla te lleva allí.
@@ -53,19 +53,5 @@ orcux
 ```
 
 `n` nuevo worktree · `⏎` abrirlo · `Opt+o` todos los comandos
-
-## Más en movimiento
-
-**Los agentes siguen sin ti**: cierra orcux, o la terminal, y vuelve a abrirlo: han seguido trabajando.
-
-![orcux: q lo cierra mientras sus agentes trabajan; orcux lo abre de nuevo donde están, y uno ha terminado entretanto](docs/demo-survive.gif)
-
-**Muévete entre worktrees**: `Opt+w` encuentra uno por su nombre o su pull request, `Opt+w ⏎` va y vuelve, `Opt+t` abre una pestaña con los puertos de su worktree.
-
-![orcux: Opt+w encuentra un worktree por nombre o por pull request y lo muestra; una pestaña nueva imprime el puerto del worktree](docs/demo-switch.gif)
-
-**Subagentes**: un agente reparte partes de su tarea con `orcux run --parent`, cada una en un worktree hijo del suyo, y las espera.
-
-![orcux: un agente crea tres worktrees hijos con un agente cada uno; trabajan, acaban uno tras otro y el primero lo resume](docs/demo-agents.gif)
 
 Más en la [guía](docs/guide.md) (en inglés). [Contribuir](CONTRIBUTING.md) (en inglés). [MIT](LICENSE).

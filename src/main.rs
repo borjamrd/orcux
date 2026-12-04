@@ -5,6 +5,7 @@ mod files;
 mod control;
 mod doctor;
 mod i18n;
+mod listen;
 mod mark;
 mod merge;
 mod mux;
@@ -646,6 +647,45 @@ fn importable(p: &Path, wts: &[Wt]) -> Res<Wt> {
     }
 }
 
+/// The worktrees of the registered repos that orcux does not know: made by hand or by any other tool, git lists them
+/// all. Those whose folder is gone are left out.
+pub fn found_worktrees() -> Vec<PathBuf> {
+    let known: Vec<PathBuf> = load().iter().map(|w| w.path().canonicalize().unwrap_or_else(|_| w.path())).collect();
+    let mut out = vec![];
+    for repo in repos() {
+        let Ok(list) = git(&repo, &["worktree", "list", "--porcelain"]) else { continue };
+        // one block per worktree; the first one is the main checkout
+        for block in list.split("\n\n").skip(1) {
+            let Some(path) = block.lines().find_map(|l| l.strip_prefix("worktree ")) else { continue };
+            let p = PathBuf::from(path);
+            if block.lines().any(|l| l.starts_with("prunable") || l == "bare") || !p.is_dir() {
+                continue;
+            }
+            let real = p.canonicalize().unwrap_or_else(|_| p.clone());
+            if !known.contains(&real) && !out.contains(&real) {
+                out.push(real);
+            }
+        }
+    }
+    out
+}
+
+/// Registers those worktrees where they are, as `import --yes` does, without printing: how many.
+pub fn import_quiet(paths: &[PathBuf]) -> Res<usize> {
+    change(|wts| {
+        let mut n = 0;
+        for p in paths {
+            if let Ok(mut w) = importable(p, wts) {
+                w.slot = free_slot(wts);
+                add_repo(&w.repo)?;
+                wts.push(w);
+                n += 1;
+            }
+        }
+        Ok(n)
+    })
+}
+
 /// Registers existing worktrees without moving or changing them; without `yes`, only lists what it would do.
 fn import(paths: &[&str], yes: bool) -> Res<()> {
     let mut n = 0;
@@ -677,12 +717,18 @@ fn import(paths: &[&str], yes: bool) -> Res<()> {
 }
 
 pub fn remove(w: &Wt, force: bool) -> Res<()> {
-    remove_then(w, force, &config::trusted(&w.repo), || Ok(()))?;
+    remove_folder(w, force, false)
+}
+
+/// `folder`: also the folder of an imported one, through git like one made by orcux (never its teardown: its setup
+/// never ran). One made by orcux loses its folder anyway.
+pub fn remove_folder(w: &Wt, force: bool, folder: bool) -> Res<()> {
+    remove_then(w, force, folder, &config::trusted(&w.repo), || Ok(()))?;
     close_all(w)
 }
 
 /// Why git would refuse to delete it, seen before anything of it is taken down.
-fn keeps(w: &Wt) -> Option<String> {
+pub fn keeps(w: &Wt) -> Option<String> {
     let path = w.path();
     if git(&path, &["status", "--porcelain"]).is_ok_and(|s| !s.is_empty()) {
         return Some((tr().rm_dirty)(&w.id()));
@@ -696,15 +742,18 @@ fn keeps(w: &Wt) -> Option<String> {
 }
 
 /// `last` runs when it is sure that it can go, and right before it does; it can still say no.
-pub fn remove_then(w: &Wt, force: bool, config: &config::Config, last: impl Fn() -> Res<()>) -> Res<()> {
+pub fn remove_then(w: &Wt, force: bool, folder: bool, config: &config::Config, last: impl Fn() -> Res<()>) -> Res<()> {
     let path = w.path();
-    if w.at.is_some() || !w.repo.exists() {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
+    if (w.at.is_some() && !folder) || !w.repo.exists() {
         // imported, or of a repo that is not there any more: not ours to delete, not even with --force
         last()?;
     } else if path.exists() {
+        if real(&path) == real(&w.repo) {
+            return Err((tr().rm_main)(&w.id())); // only worktrees: the main checkout holds them all
+        }
         let p = path.to_str().ok_or(tr().non_utf8)?;
         // git would delete it with everything inside, also another worktree in an ignored folder
-        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
         let others = git(&w.repo, &["worktree", "list", "--porcelain"])?;
         let others = others.lines().filter_map(|l| l.strip_prefix("worktree ")).map(PathBuf::from).chain(load().into_iter().map(|w| w.path()));
         if let Some(inside) = others.map(|o| real(&o)).find(|o| *o != real(&path) && o.starts_with(real(&path))) {
@@ -714,7 +763,7 @@ pub fn remove_then(w: &Wt, force: bool, config: &config::Config, last: impl Fn()
         if !force && let Some(why) = keeps(w) {
             return Err(why);
         }
-        if let Err(e) = config::teardown(w, config) && !force {
+        if w.at.is_none() && let Err(e) = config::teardown(w, config) && !force {
             return Err(e);
         }
         last()?;
@@ -846,6 +895,8 @@ pub struct Pane {
     /// its mark as it is, and the title of its terminal
     pub mark: String,
     pub title: String,
+    /// the name the person gave its tab, if any
+    pub name: String,
     /// the conversation of its agent, for `restore`
     pub session: String,
     /// no program but the shell
@@ -879,7 +930,7 @@ pub fn foremost<'a>(tabs: impl Iterator<Item = &'a Pane>) -> Option<&'a Pane> {
 }
 
 pub fn panes() -> Vec<Pane> {
-    let f = "#{pane_id}\t#{@orcux}\t#{@orcux_tab}\t#{@orcux_on}\t#{@orcux_busy}\t#{pane_current_command}\t#{@orcux_state}\t#{window_activity}\t#{?@orcux_session,#{@orcux_session}|#{@orcux_model}|#{@orcux_mode},}\t#{pane_title}";
+    let f = "#{pane_id}\t#{@orcux}\t#{@orcux_tab}\t#{@orcux_on}\t#{@orcux_busy}\t#{pane_current_command}\t#{@orcux_state}\t#{window_activity}\t#{?@orcux_session,#{@orcux_session}|#{@orcux_model}|#{@orcux_mode},}\t#{@orcux_tab_name}\t#{pane_title}";
     tmux(&["list-panes", "-a", "-F", f]).unwrap_or_default().lines()
         .map(|l| {
             let mut p = l.split('\t').map(String::from);
@@ -887,11 +938,11 @@ pub fn panes() -> Vec<Pane> {
             let (pane, wt, tab, on, busy, cmd) = (next(), next(), next().parse().unwrap_or(1), next() == "1", next() == "1", next());
             // back in the shell: the agent is gone, whatever it said last
             let shell = ["zsh", "bash", "fish", "sh", "dash", "ksh", "nu"].contains(&cmd.trim_start_matches('-'));
-            let (mark, activity, session, title) = (next(), next().parse().unwrap_or(0), next(), next());
+            let (mark, activity, session, name, title) = (next(), next().parse().unwrap_or(0), next(), next(), next());
             // a new one is at work while its shell still prepares it
             let (begins, over) = agent::begins(&mark);
             let agent = if over || (shell && !begins) { None } else { Agent::parse(&mark) };
-            Pane { pane, wt, tab, on, busy, cmd, agent, mark, title, session, shell, activity }
+            Pane { pane, wt, tab, on, busy, cmd, agent, mark, title, name, session, shell, activity }
         })
         .filter(|p| !p.wt.is_empty())
         // a window linked in two sessions (a view of `orcux window`) lists its pane twice
@@ -983,7 +1034,7 @@ pub fn ensure_ui() -> Res<()> {
         Some(p) => p.0,
         None => {
             let cmd = format!("'{}' sidebar", exe.display());
-            let p = tmux(&["split-window", "-hb", "-l", "36", "-t", &format!("{UI}:"), "-P", "-F", "#{pane_id}", &cmd])?;
+            let p = tmux(&["split-window", "-hb", "-l", &widths().0.to_string(), "-t", &format!("{UI}:"), "-P", "-F", "#{pane_id}", &cmd])?;
             tmux(&["set-option", "-p", "-t", &p, "@orcux", SIDEBAR])?;
             p
         }
@@ -1004,12 +1055,31 @@ pub fn terminal_pane() -> Option<(String, String)> {
     ui_panes().into_iter().find(|p| p.1 != SIDEBAR && p.1 != RAIL)
 }
 
+/// The widths of the sidebar and the rail: 36 and 44, or what they were dragged to in `orcux window` (`widths`).
+pub fn widths() -> (u16, u16) {
+    let saved = fs::read_to_string(state_dir().join("widths")).unwrap_or_default();
+    let mut w = saved.split_whitespace().map(|x| x.parse::<u16>().ok());
+    (w.next().flatten().unwrap_or(36), w.next().flatten().unwrap_or(44))
+}
+
+/// The narrowest the sidebar and the rail may be dragged: below, their rows no longer fit.
+pub const NARROWEST: (u16, u16) = (24, 30);
+
+/// Keeps the width the sidebar or the rail was dragged to, so that it outlives a resize of the window and a restart.
+pub fn keep_width(rail: bool, n: u16) -> Res<()> {
+    let (side, prs) = widths();
+    let (side, prs) = if rail { (side, n.max(NARROWEST.1)) } else { (n.max(NARROWEST.0), prs) };
+    write_state("widths", &format!("{side} {prs}\n"))?;
+    pin(false)
+}
+
 /// tmux scales panes proportionally when the window changes size (e.g. on attach): keep both side panes fixed.
 /// A hook, not their own resize events, so that dragging a border by hand still works. `now` also resizes at once.
 fn pin(now: bool) -> Res<()> {
     let Some(side) = ui_pane(SIDEBAR) else { return Ok(()) };
-    let mut cmds = vec![format!("resize-pane -t {side} -x 36")];
-    cmds.extend(ui_pane(RAIL).map(|r| format!("resize-pane -t {r} -x 44")));
+    let (w, rail) = widths();
+    let mut cmds = vec![format!("resize-pane -t {side} -x {w}")];
+    cmds.extend(ui_pane(RAIL).map(|r| format!("resize-pane -t {r} -x {rail}")));
     tmux(&["set-hook", "-w", "-t", &side, "window-resized", &cmds.join(" ; ")])?;
     if now {
         for c in &cmds {
@@ -1034,7 +1104,7 @@ pub fn sync_rail() -> Res<()> {
         (true, None) => {
             let exe = env::current_exe().map_err(|e| e.to_string())?;
             let cmd = format!("'{}' rail", exe.display());
-            let p = tmux(&["split-window", "-hf", "-d", "-l", "44", "-t", &side, "-P", "-F", "#{pane_id}", &cmd])?;
+            let p = tmux(&["split-window", "-hf", "-d", "-l", &widths().1.to_string(), "-t", &side, "-P", "-F", "#{pane_id}", &cmd])?;
             tmux(&["set-option", "-p", "-t", &p, "@orcux", RAIL])?;
             pin(true)
         }
@@ -1150,10 +1220,11 @@ pub fn style_ui() -> Res<()> {
         (&["ø", "M-o"], commands),
         (&["®", "M-r"], format!("run-shell -b \"'{}' next >/dev/null 2>&1 || true\"", exe.display())),
         (&["MouseDown1Status"], tab("click #{mouse_status_range}")),
+        (&["MouseDown3Status"], tab("name-click #{mouse_status_range}")),
     ] {
         for k in keys {
             // elsewhere, what the key does without orcux
-            let other = if *k == "MouseDown1Status" { "select-window -t =".to_string() } else { format!("send-keys {k}") };
+            let other = match *k { "MouseDown1Status" => "select-window -t =".to_string(), "MouseDown3Status" => String::new(), _ => format!("send-keys {k}") };
             tmux(&["bind-key", "-n", k, "if-shell", "-F", "#{==:#{session_name},orcux}", &cmd, &other]).ok();
         }
     }
@@ -1433,7 +1504,7 @@ pub fn tab_bar() -> String {
         b.fill(&line, left + 1, '─');
         if !id.is_empty() {
             for p in tabs(&id) {
-                let cmd = tui::program(&p.cmd).to_string();
+                let cmd = p.label();
                 let (glyph, color) = tui::look_hex(p.look());
                 let dot = |b: &mut Bar| if p.look() != prs::State::Idle { b.put(&format!("#[fg={}]", hex(color)), &format!("{glyph} ")) };
                 b.s += &format!("#[range=user|t{}]", p.tab);
@@ -1469,6 +1540,41 @@ pub fn tab_bar() -> String {
 }
 
 /// A click on the row above the panes: a tab, or + for a new one.
+impl Pane {
+    /// What its tab says: the name the person gave it; else what its agent calls the conversation (the title of its
+    /// terminal, without the sign of its state in front: "✳ Fix the login" from Claude Code); else its program.
+    pub fn label(&self) -> String {
+        let cut = |s: &str| if s.chars().count() > 28 { format!("{}…", s.chars().take(27).collect::<String>()) } else { s.to_string() };
+        if !self.name.is_empty() {
+            return cut(&self.name);
+        }
+        let program = tui::program(&self.cmd);
+        let title = self.title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
+        // a shell's title is its folder, a server's its command line: the program says more
+        let agent = self.agent.is_some() || ["claude", "codex", "gemini", "opencode", "agy", "cursor-agent"].contains(&program);
+        if agent && !title.is_empty() && !self.shell && title != program && !title.contains(['/', '@']) {
+            return cut(title);
+        }
+        program.to_string()
+    }
+}
+
+/// Gives a tab a name of its own; an empty one goes back to the automatic one.
+pub fn name_tab(pane: &str, name: &str) -> Res<()> {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    match name.trim() {
+        "" => tmux(&["set-option", "-p", "-u", "-t", pane, "@orcux_tab_name"]),
+        n => tmux(&["set-option", "-p", "-t", pane, "@orcux_tab_name", n]),
+    }.map(|_| ())
+}
+
+/// A click with the right button on a tab: its name, in a dialog.
+pub fn rename_tab_click(range: &str) -> Res<()> {
+    let (w, _) = visible()?;
+    let Some(n) = range.strip_prefix('t').and_then(|n| n.parse::<u32>().ok()) else { return Ok(()) };
+    popup(tr().title_tab_name, (64, 8), &["dialog", "tabname", &format!("{}:{n}", w.id())])
+}
+
 pub fn click_tab(range: &str) -> Res<()> {
     let (w, _) = visible()?;
     match range.strip_prefix('t').and_then(|n| n.parse().ok()) {
@@ -1599,6 +1705,8 @@ fn cli(a: &[&str]) -> Res<()> {
         ["dialog", "rm", id] => tui::dialog_rm(&find(Some(id))?),
         ["dialog", "rename", id] => tui::dialog_rename(&find(Some(id))?),
         ["dialog", "agent"] => tui::dialog_agent(),
+        ["dialog", "tabname", q] => tui::dialog_tab_name(q),
+        ["dialog", "import"] => tui::dialog_import(),
         ["dialog", "skill"] => tui::dialog_skill(),
         ["dialog", "openpr", id] => tui::dialog_open_pr(&find(Some(id))?),
         ["dialog", "pr", repo, branch, label, login] => tui::dialog_pr(Path::new(repo), branch, label, login),
@@ -1617,7 +1725,7 @@ fn cli(a: &[&str]) -> Res<()> {
             println!("{}  {}  ORCUX_PORT={}", w.id(), w.path().display(), w.port());
             Ok(())
         }
-        ["rm", q, rest @ ..] => remove(&find(Some(q))?, rest.contains(&"--force")),
+        ["rm", q, rest @ ..] => remove_folder(&find(Some(q))?, rest.contains(&"--force"), rest.contains(&"--folder")),
         ["pr", q, rest @ ..] => {
             let w = find(Some(q))?;
             let p = prs::proposal(&w)?;
@@ -1635,6 +1743,15 @@ fn cli(a: &[&str]) -> Res<()> {
         ["rename", q, new] => {
             let w = rename(&find(Some(q))?, new)?;
             println!("{}  {}", w.id(), w.path().display());
+            Ok(())
+        }
+        ["import", "--found", rest @ ..] => {
+            let found = found_worktrees();
+            if rest.contains(&"--yes") {
+                println!("{}", (tr().imported)(import_quiet(&found)?));
+            } else {
+                found.iter().for_each(|p| println!("{}", tilde(p)));
+            }
             Ok(())
         }
         ["import", rest @ ..] if rest.iter().any(|p| *p != "--yes") => {
@@ -1702,6 +1819,11 @@ fn cli(a: &[&str]) -> Res<()> {
         ["tmux", rest @ ..] => std::process::exit(mux::cli(rest)),
         ["mux-server", path] => mux::serve(path),
         ["tab", "click", range] => click_tab(range),
+        ["tab", "name-click", range] => rename_tab_click(range),
+        ["tab", "rename", q, name @ ..] => {
+            let (w, n) = target(q)?;
+            name_tab(&pane_at(&w, n)?, &name.join(" "))
+        }
         ["tab", "next"] => step_tab(true),
         ["tab", "prev"] => step_tab(false),
         ["send", q, text @ ..] if !text.is_empty() => {

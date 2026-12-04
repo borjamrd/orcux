@@ -4,6 +4,18 @@
 
 - `/` among the files of a worktree (`f`) searches them by name or folder.
 - `CONTRIBUTING.md`.
+- Removing an imported worktree can delete its folder too: tick the box with space in the dialog of `d`, or `orcux rm <wt> --folder`. git deletes it, says no while it has changes (`D` forces), and keeps the branch.
+
+## 0.5.1
+
+- The keys at the foot of the sidebar come in two groups: those of the selected worktree (new, child, rename, files, delete) and the general ones (switch, commands, add a project).
+
+## 0.5.0
+
+- In `orcux window`, drag the line beside the sidebar or the right panel to make it wider or narrower; the width is kept.
+- The right panel lists, at its foot, the ports that the programs of your terminals listen on (`localhost:3000` and the worktree that serves it); a click opens it.
+- Tabs show what their agent calls the conversation, not only "claude"; a right click on one gives it a name of your own (`orcux tab rename`).
+- The first steps offer to import the worktrees you already had in your repos, made by hand or by another tool (`i`, or `orcux import --found`); nothing is moved.
 
 ## 0.4.0
 
