@@ -58,4 +58,4 @@ orcux
 
 `n` new worktree · `⏎` open it · `Opt+o` every command
 
-More in the [guide](docs/guide.md). [MIT](LICENSE).
+More in the [guide](docs/guide.md). [Contributing](CONTRIBUTING.md). [MIT](LICENSE).

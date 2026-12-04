@@ -42,6 +42,7 @@ pub struct Text {
     pub k_no: &'static str,
     pub hint_choose: &'static str,
     pub k_diff: &'static str,
+    pub k_find: &'static str,
     pub k_only_changes: &'static str,
     pub k_all_files: &'static str,
     pub files_reading: &'static str,
@@ -409,7 +410,8 @@ mod tests {
                 assert!(crate::tui::keys_flow(35, &k).len() <= 2, "{lang}: sidebar {k:?}");
             }
             for k in [
-                vec![("⏎", t.k_diff), ("c", t.k_only_changes)],
+                vec![("⏎", t.k_diff), ("/", t.k_find), ("c", t.k_only_changes)],
+                vec![("↑/↓", t.k_move), ("⏎", t.k_diff)],
                 vec![("esc", t.k_back), ("Opt+o", t.k_commands)],
             ] {
                 assert!(keys(&k) <= 36, "{lang}: sidebar {k:?}");

@@ -54,4 +54,4 @@ orcux
 
 `n` nuevo worktree · `⏎` abrirlo · `Opt+o` todos los comandos
 
-Más en la [guía](docs/guide.md) (en inglés). [MIT](LICENSE).
+Más en la [guía](docs/guide.md) (en inglés). [Contribuir](CONTRIBUTING.md) (en inglés). [MIT](LICENSE).

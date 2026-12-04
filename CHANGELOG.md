@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `/` among the files of a worktree (`f`) searches them by name or folder.
+- `CONTRIBUTING.md`.
 - Removing an imported worktree can delete its folder too: tick the box with space in the dialog of `d`, or `orcux rm <wt> --folder`. git deletes it, says no while it has changes (`D` forces), and keeps the branch.
 
 ## 0.5.1
