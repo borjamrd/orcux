@@ -33,6 +33,7 @@ pub static EN: Text = Text {
             ("Opt+a / Opt+d", "previous / next tab"),
             ("Opt+q", "close the tab"),
             ("right click on a tab", "give it a name"),
+            ("click on a file path", "show it in the viewer (path:12 starts at line 12)"),
             ("Opt+o", "show the available commands"),
         ]),
         ("PR panel", &[

@@ -47,17 +47,38 @@ pub fn rows(diff: &str) -> Vec<Row> {
     }).collect()
 }
 
+/// A file's text, the first 2 MiB of it: a log of gigabytes would hang the dialog.
+// ponytail: nothing says the rest is cut; such a file is not read line by line anyway
+fn text_of(path: &Path) -> String {
+    use std::io::Read;
+    let mut b = vec![];
+    if let Ok(f) = std::fs::File::open(path) {
+        f.take(2 << 20).read_to_end(&mut b).ok();
+    }
+    String::from_utf8_lossy(&b).into_owned()
+}
+
 fn whole(text: &str) -> Vec<Row> {
     text.lines().enumerate().map(|(i, l)| Row { kind: Kind::Same, text: l.into(), line: Some(i as u32 + 1) }).collect()
 }
 
-/// What changed in a file against the last commit; a new file is all added.
+/// What changed in a file against the last commit; a new file is all added. A file that git does not follow, one
+/// that it ignores or that is outside the repo (a link in a terminal can name any), is shown as it is.
 fn read(dir: &Path, path: &str) -> Vec<Row> {
-    let out = |args: &[&str]| Command::new("git").args(args).current_dir(dir).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-    let tracked = Command::new("git").args(["ls-files", "--error-unmatch", "--", path]).current_dir(dir).output().is_ok_and(|o| o.status.success());
-    let diff = if tracked { out(&["diff", "--no-color", "HEAD", "--", path]) } else { out(&["diff", "--no-color", "--no-index", "--", "/dev/null", path]) };
+    let out = |args: &[&str]| Command::new("git").args(args).current_dir(dir).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+    let tracked = out(&["ls-files", "--error-unmatch", "--", path]).is_some();
+    let new = !tracked && out(&["ls-files", "--others", "--exclude-standard", "--", path]).is_some_and(|l| !l.trim().is_empty());
+    let diff = if tracked {
+        out(&["diff", "--no-color", "HEAD", "--", path])
+    } else if new {
+        // exit 1 means "they differ": the text is what matters
+        Command::new("git").args(["diff", "--no-color", "--no-index", "--", "/dev/null", path]).current_dir(dir).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+    } else {
+        None
+    }
+    .unwrap_or_default();
     if diff.trim().is_empty() {
-        return whole(&std::fs::read_to_string(dir.join(path)).unwrap_or_default());
+        return whole(&text_of(&dir.join(path)));
     }
     // the lines of git before the first change say what the title says
     rows(&diff).into_iter().skip_while(|r| r.kind == Kind::Head).collect()
@@ -80,15 +101,17 @@ pub fn prompt(path: &str, rows: &[Row], notes: &BTreeMap<usize, String>) -> Stri
     s
 }
 
-/// `orcux dialog diff <dir> <path>`.
-pub fn show(dir: &Path, path: &str) -> Res<()> {
+/// `orcux dialog diff <dir> <path> [line]`: on that line if it is given, else on the first change.
+pub fn show(dir: &Path, path: &str, at: Option<u32>) -> Res<()> {
     let rows = read(dir, path);
     let (fg, muted, add, del, hunk, note, selected) = (
         Color::from_u32(theme::FOAM), Color::from_u32(theme::MUTED), Color::from_u32(theme::KELP), Color::from_u32(theme::CORAL),
         Color::from_u32(theme::CURRENT), Color::from_u32(theme::SIGNAL), Color::from_u32(theme::WAKE),
     );
-    // start on the first change
-    let mut sel = rows.iter().position(|r| matches!(r.kind, Kind::Add | Kind::Del)).unwrap_or(0);
+    let mut sel = at
+        .and_then(|n| rows.iter().position(|r| r.line == Some(n) && r.kind != Kind::Del))
+        .or_else(|| rows.iter().position(|r| matches!(r.kind, Kind::Add | Kind::Del)))
+        .unwrap_or(0);
     let (mut top, mut notes, mut typing) = (0usize, BTreeMap::<usize, String>::new(), None::<String>);
     tui::dialog(|term| {
         loop {
@@ -205,6 +228,24 @@ fn find_at(dir: &Path) -> Option<Wt> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_git_does_not_follow_is_shown_as_it_is() {
+        let base = std::env::temp_dir().join(format!("orcux-review-{}", std::process::id()));
+        std::fs::remove_dir_all(&base).ok();
+        let (repo, elsewhere) = (base.join("repo"), base.join("elsewhere.md"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(&elsewhere, "one\ntwo\n").unwrap();
+        let sh = |cmd: &str| assert!(Command::new("sh").args(["-c", cmd]).current_dir(&repo).status().unwrap().success(), "{cmd}");
+        sh("git init -q && echo tmp/ > .gitignore && mkdir tmp && printf 'a\\nb\\n' > tmp/log.md && printf 'n\\n' > new.md && printf 't\\n' > t.md && git add .gitignore t.md && git -c user.name=t -c user.email=t@t commit -qm i && printf 'u\\n' > t.md");
+        let kinds = |p: &str| read(&repo, p).iter().map(|r| r.kind).collect::<Vec<_>>();
+        assert_eq!(kinds("tmp/log.md"), [Kind::Same, Kind::Same]); // ignored: as it is
+        assert_eq!(kinds(&elsewhere.to_string_lossy()), [Kind::Same, Kind::Same]); // outside the repo
+        assert_eq!(kinds("new.md"), [Kind::Hunk, Kind::Add]); // new for git: all added
+        assert_eq!(kinds("t.md"), [Kind::Hunk, Kind::Del, Kind::Add]); // changed
+        assert_eq!(read(&repo, "tmp/log.md").iter().map(|r| r.line).collect::<Vec<_>>(), [Some(1), Some(2)]);
+        std::fs::remove_dir_all(&base).ok();
+    }
 
     #[test]
     fn diffs_by_line() {

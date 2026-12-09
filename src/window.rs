@@ -287,6 +287,59 @@ fn url_at(screen: &vt100::Screen, row: u16, col: u16) -> Option<String> {
     urls(&chars).into_iter().find(|(a, b)| (*a..*b).contains(&(col as usize))).map(|(a, b)| chars[a..b].iter().collect())
 }
 
+/// The word under a column that may name a file, and the line after its colon (`src/a.rs:42`, `a.rs:42:7`). Words end
+/// at spaces, brackets and quotes; the punctuation of a sentence after the name is left out.
+fn path_word(row: &[char], col: usize) -> Option<(String, Option<u32>)> {
+    let ends = |c: char| c.is_whitespace() || "\"'<>()[]{}│`,;|".contains(c);
+    if col >= row.len() || ends(row[col]) {
+        return None;
+    }
+    let from = (0..col).rev().find(|i| ends(row[*i])).map_or(0, |i| i + 1);
+    let to = (col..row.len()).find(|i| ends(row[*i])).unwrap_or(row.len());
+    let word: String = row[from..to].iter().collect();
+    let mut name = word.trim_matches('*').trim_end_matches(['.', ':', '!', '?']);
+    if name.is_empty() || name.contains("://") {
+        return None;
+    }
+    // path:line, or path:line:column: the line is the last number taken off that is not a column
+    let mut line = None;
+    for _ in 0..2 {
+        match name.rsplit_once(':') {
+            Some((head, n)) if !head.is_empty() && n.parse::<u32>().is_ok() => (name, line) = (head, n.parse().ok()),
+            _ => break,
+        }
+    }
+    Some((name.to_string(), line))
+}
+
+/// The file that a word of a terminal names: as it is written (`~` is the home) or from one of the folders. None if
+/// it is not a file.
+fn file_named(word: &str, bases: &[PathBuf], home: &Path) -> Option<PathBuf> {
+    let found: Vec<PathBuf> = match word.strip_prefix("~/") {
+        Some(rest) => vec![home.join(rest)],
+        None if Path::new(word).is_absolute() => vec![word.into()],
+        None => bases.iter().map(|b| b.join(word)).collect(),
+    };
+    found.into_iter().find(|p| p.is_file()).and_then(|p| p.canonicalize().ok())
+}
+
+/// A click on a word of a terminal: if it names a file, the viewer of the files shows it, on its line if it says one.
+/// Any other word is just a word, so nothing is said.
+fn open_file(pane: &str, word: &str, line: Option<u32>) -> Res<()> {
+    // only the terminals of a worktree: the sidebar and the panel have no files
+    let wt = panes().into_iter().find(|p| p.pane == pane).and_then(|p| load().into_iter().find(|w| w.id() == p.wt)).ok_or(tr().no_pane)?;
+    let cwd = tmux(&["display-message", "-p", "-t", pane, "#{pane_current_path}"]).unwrap_or_default();
+    let bases: Vec<PathBuf> = [PathBuf::from(cwd.trim()), wt.path()].into_iter().filter(|b| !b.as_os_str().is_empty()).collect();
+    let Some(file) = file_named(word, &bases, &home()) else { return Ok(()) };
+    let root = wt.path();
+    // inside the worktree, by its name there; elsewhere, whole
+    let shown = file.strip_prefix(root.canonicalize().unwrap_or_else(|_| root.clone())).unwrap_or(&file).to_str().ok_or(tr().non_utf8)?.to_string();
+    let (dir, line) = (root.to_str().ok_or(tr().non_utf8)?, line.map(|n| n.to_string()));
+    let mut args = vec!["dialog", "diff", dir, shown.as_str()];
+    args.extend(line.as_deref());
+    popup(&shown, (148, 48), &args)
+}
+
 /// What seeded() needs besides the screen, in this order.
 const STATE: &str = "#{cursor_x} #{cursor_y} #{cursor_flag} #{alternate_on} #{mouse_standard_flag} #{mouse_button_flag} #{mouse_any_flag} \
     #{mouse_sgr_flag} #{scroll_region_upper} #{scroll_region_lower} #{origin_flag} #{insert_flag} #{wrap_flag} #{history_size}";
@@ -803,6 +856,9 @@ impl Window {
                     // a click on an address, without dragging: the browser, as a terminal does
                     // over SSH the browser is on the other machine: the address goes to the clipboard of this one
                     if over_ssh() { copy(&url) } else { std::thread::spawn(move || drop(open_url(&url))); }
+                } else if let Some((word, line)) = path_word(&row_chars(scr.screen(), s.from.0), s.from.1 as usize) {
+                    // or on a file: the viewer
+                    std::thread::spawn(move || drop(open_file(&s.pane, &word, line)));
                 }
             }
             self.dirty = true;
@@ -1104,6 +1160,36 @@ pub fn popup(title: &str, (w, h): (u32, u32), args: &[&str]) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_in_a_terminal() {
+        let row = |s: &str| s.chars().collect::<Vec<_>>();
+        let r = row("está en ~/orcux/shop/tmp/informe.md. Antes, `src/a.rs:42:7`, (Cargo.toml) y http://x.io/a.rs");
+        let at = |needle: &str, off: usize| path_word(&r, r.iter().collect::<String>().find(needle).map(|b| r.iter().collect::<String>()[..b].chars().count()).unwrap() + off);
+        assert_eq!(at("~/orcux", 0), Some(("~/orcux/shop/tmp/informe.md".into(), None))); // the full stop of the sentence is not its name
+        assert_eq!(at("~/orcux", 12), Some(("~/orcux/shop/tmp/informe.md".into(), None)));
+        assert_eq!(at("src/a.rs", 3), Some(("src/a.rs".into(), Some(42)))); // the line, not the column
+        assert_eq!(at("Cargo", 2), Some(("Cargo.toml".into(), None)));
+        assert_eq!(at("http://x", 3), None);
+        assert_eq!(path_word(&r, 6), Some(("en".into(), None))); // any word: it only opens if it is a file
+        assert_eq!(path_word(&row("a.rs:12"), 1), Some(("a.rs".into(), Some(12))));
+        assert_eq!(path_word(&row("see a.rs: next"), 5), Some(("a.rs".into(), None)));
+        assert_eq!(path_word(&row("a b"), 1), None);
+
+        let dir = env::temp_dir().join(format!("orcux-links-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("wt/tmp")).unwrap();
+        fs::write(dir.join("wt/tmp/informe.md"), "x").unwrap();
+        fs::write(dir.join("wt/a.rs"), "x").unwrap();
+        let (wt, home) = (dir.join("wt"), dir.clone());
+        let real = |p: &str| dir.join(p).canonicalize().unwrap();
+        assert_eq!(file_named("~/wt/tmp/informe.md", &[], &home), Some(real("wt/tmp/informe.md")));
+        assert_eq!(file_named(&real("wt/a.rs").to_string_lossy(), &[], &home), Some(real("wt/a.rs")));
+        assert_eq!(file_named("tmp/informe.md", &[dir.join("none"), wt.clone()], &home), Some(real("wt/tmp/informe.md"))); // from the first folder that has it
+        assert_eq!(file_named("tmp", std::slice::from_ref(&wt), &home), None); // a folder is not a file
+        assert_eq!(file_named("nothing.rs", &[wt], &home), None);
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn control_lines() {

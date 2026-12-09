@@ -4,6 +4,7 @@
 
 - `/` among the files of a worktree (`f`) searches them by name or folder.
 - `CONTRIBUTING.md`.
+- In `orcux window`, a click on a file path in a terminal shows it in the viewer of the files (`src/a.rs:12` on its line), with its comments for the agent. A file that git ignores, or outside the repo, is shown as it is.
 - Removing an imported worktree can delete its folder too: tick the box with space in the dialog of `d`, or `orcux rm <wt> --folder`. git deletes it, says no while it has changes (`D` forces), and keeps the branch.
 
 ## 0.5.1
