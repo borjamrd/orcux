@@ -38,6 +38,8 @@ enum Msg {
     Layout,
     Gone,
     Input(Event),
+    /// the word under the mouse names a file (or nothing now does)
+    Hover(Option<Hover>),
 }
 
 struct Link {
@@ -290,6 +292,11 @@ fn url_at(screen: &vt100::Screen, row: u16, col: u16) -> Option<String> {
 /// The word under a column that may name a file, and the line after its colon (`src/a.rs:42`, `a.rs:42:7`). Words end
 /// at spaces, brackets and quotes; the punctuation of a sentence after the name is left out.
 fn path_word(row: &[char], col: usize) -> Option<(String, Option<u32>)> {
+    path_at(row, col).map(|(name, line, _)| (name, line))
+}
+
+/// `path_word` and the columns [from, to) that it covers on the row, its `:42` too.
+fn path_at(row: &[char], col: usize) -> Option<(String, Option<u32>, (usize, usize))> {
     let ends = |c: char| c.is_whitespace() || "\"'<>()[]{}│`,;|".contains(c);
     if col >= row.len() || ends(row[col]) {
         return None;
@@ -297,10 +304,12 @@ fn path_word(row: &[char], col: usize) -> Option<(String, Option<u32>)> {
     let from = (0..col).rev().find(|i| ends(row[*i])).map_or(0, |i| i + 1);
     let to = (col..row.len()).find(|i| ends(row[*i])).unwrap_or(row.len());
     let word: String = row[from..to].iter().collect();
+    let lead = word.len() - word.trim_start_matches('*').len();
     let mut name = word.trim_matches('*').trim_end_matches(['.', ':', '!', '?']);
     if name.is_empty() || name.contains("://") {
         return None;
     }
+    let span = (from + lead, from + lead + name.chars().count());
     // path:line, or path:line:column: the line is the last number taken off that is not a column
     let mut line = None;
     for _ in 0..2 {
@@ -309,7 +318,7 @@ fn path_word(row: &[char], col: usize) -> Option<(String, Option<u32>)> {
             _ => break,
         }
     }
-    Some((name.to_string(), line))
+    Some((name.to_string(), line, span))
 }
 
 /// The file that a word of a terminal names: as it is written (`~` is the home) or from one of the folders. None if
@@ -323,15 +332,44 @@ fn file_named(word: &str, bases: &[PathBuf], home: &Path) -> Option<PathBuf> {
     found.into_iter().find(|p| p.is_file()).and_then(|p| p.canonicalize().ok())
 }
 
+/// The folders that the files of a pane's terminal are looked for in (its own, then its worktree's), and the worktree.
+/// None for a pane that is not a worktree's: the sidebar and the panel have no files.
+fn file_bases(pane: &str) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let wt = panes().into_iter().find(|p| p.pane == pane).and_then(|p| load().into_iter().find(|w| w.id() == p.wt))?;
+    let cwd = tmux(&["display-message", "-p", "-t", pane, "#{pane_current_path}"]).unwrap_or_default();
+    let bases = [PathBuf::from(cwd.trim()), wt.path()].into_iter().filter(|b| !b.as_os_str().is_empty()).collect();
+    Some((wt.path(), bases))
+}
+
+/// What is under the mouse of a terminal: the pane, the row, and the columns of a word that names a file.
+type Hover = (String, u16, (usize, usize));
+
+/// Looks, in a thread, whether the word under the mouse names a file, and tells the window if it does. Only the
+/// newest question is answered, and the folders of a pane are kept for a few seconds: moving the mouse asks a lot.
+fn hover_worker(asks: mpsc::Receiver<(Hover, String)>, tell: mpsc::Sender<Msg>) {
+    let mut kept: HashMap<String, (Instant, Option<Vec<PathBuf>>)> = HashMap::new();
+    while let Ok(mut ask) = asks.recv() {
+        while let Ok(newer) = asks.try_recv() {
+            ask = newer;
+        }
+        let ((pane, row, span), word) = ask;
+        if kept.get(&pane).is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3)) {
+            kept.insert(pane.clone(), (Instant::now(), file_bases(&pane).map(|b| b.1)));
+        }
+        let bases = kept.get(&pane).and_then(|k| k.1.clone()).unwrap_or_default();
+        let found = !bases.is_empty() && file_named(&word, &bases, &home()).is_some();
+        if tell.send(Msg::Hover(found.then_some((pane, row, span)))).is_err() {
+            break;
+        }
+    }
+}
+
 /// A click on a word of a terminal: if it names a file, the viewer of the files shows it, on its line if it says one.
 /// Any other word is just a word, so nothing is said.
 fn open_file(pane: &str, word: &str, line: Option<u32>) -> Res<()> {
-    // only the terminals of a worktree: the sidebar and the panel have no files
-    let wt = panes().into_iter().find(|p| p.pane == pane).and_then(|p| load().into_iter().find(|w| w.id() == p.wt)).ok_or(tr().no_pane)?;
-    let cwd = tmux(&["display-message", "-p", "-t", pane, "#{pane_current_path}"]).unwrap_or_default();
-    let bases: Vec<PathBuf> = [PathBuf::from(cwd.trim()), wt.path()].into_iter().filter(|b| !b.as_os_str().is_empty()).collect();
+    let (wt, bases) = file_bases(pane).ok_or(tr().no_pane)?;
     let Some(file) = file_named(word, &bases, &home()) else { return Ok(()) };
-    let root = wt.path();
+    let root = wt;
     // inside the worktree, by its name there; elsewhere, whole
     let shown = file.strip_prefix(root.canonicalize().unwrap_or_else(|_| root.clone())).unwrap_or(&file).to_str().ok_or(tr().non_utf8)?.to_string();
     let (dir, line) = (root.to_str().ok_or(tr().non_utf8)?, line.map(|n| n.to_string()));
@@ -575,6 +613,9 @@ pub fn run() -> Res<()> {
         }
         feed.send(Msg::Gone).ok();
     });
+    let (asks, wanted) = mpsc::channel();
+    let told = tx.clone();
+    std::thread::spawn(move || hover_worker(wanted, told));
     let keys = tx;
     std::thread::spawn(move || while let Ok(e) = event::read() {
         if keys.send(Msg::Input(e)).is_err() {
@@ -590,6 +631,7 @@ pub fn run() -> Res<()> {
     }));
     execute!(stdout(), EnableBracketedPaste, EnableMouseCapture).ok();
     let mut window = Window::new();
+    window.asks = Some(asks);
     let res = window.run(&mut term, &mut link, &rx);
     execute!(stdout(), DisableMouseCapture, DisableBracketedPaste).ok();
     ratatui::restore();
@@ -626,11 +668,17 @@ struct Window {
     me: String,
     /// the tabs of the shown worktree: asked when the layout or the tab bar change, not at every frame
     tabs: Vec<Pane>,
+    /// the file name under the mouse, underlined to say that a click opens it
+    hover: Option<Hover>,
+    /// the cell under the mouse: pane, row, column; an answer about another cell is late
+    cursor: Option<(String, u16, u16)>,
+    /// where words under the mouse are asked about; none in tests
+    asks: Option<mpsc::Sender<(Hover, String)>>,
 }
 
 impl Window {
     fn new() -> Window {
-        Window { screens: HashMap::new(), places: vec![], expect: None, capture: (String::new(), vec![]), top: 1, size: (0, 0), spots: vec![], dirty: true, selection: None, resizing: None, me: String::new(), tabs: vec![] }
+        Window { screens: HashMap::new(), places: vec![], expect: None, capture: (String::new(), vec![]), top: 1, size: (0, 0), spots: vec![], dirty: true, selection: None, resizing: None, me: String::new(), tabs: vec![], hover: None, cursor: None, asks: None }
     }
 
     /// The screen of that pane and its cursor at the same moment: one line, so tmux reads nothing in between.
@@ -768,6 +816,12 @@ impl Window {
                     self.resync(link, &id)?;
                 }
                 Msg::Layout => self.relayout(link)?,
+                Msg::Hover(h) => {
+                    let h = h.filter(|(pane, row, span)| self.cursor.as_ref().is_some_and(|(p, r, c)| p == pane && r == row && (span.0..span.1).contains(&(*c as usize))));
+                    if h != self.hover {
+                        (self.hover, self.dirty) = (h, true);
+                    }
+                }
                 Msg::Gone => return Ok(()),
                 Msg::Input(Event::Resize(..)) => {
                     self.fit(link, term.size().map_err(|e| e.to_string())?)?;
@@ -889,7 +943,12 @@ impl Window {
             Some(p) => vec![p.clone()],
             None => self.places.iter().filter(|p| p.shown).cloned().collect(),
         };
-        let Some(p) = visible.iter().find(|p| { let r = self.rect(p); r.contains(Position { x: col, y: row }) }) else { return Ok(()) };
+        let Some(p) = visible.iter().find(|p| { let r = self.rect(p); r.contains(Position { x: col, y: row }) }) else {
+            if matches!(m.kind, MouseEventKind::Moved) && (self.cursor.take().is_some() | self.hover.take().is_some()) {
+                self.dirty = true;
+            }
+            return Ok(());
+        };
         let r = self.rect(p);
         // the focus goes where the click is; asked every time, as what we know of it may be a moment old
         if matches!(m.kind, MouseEventKind::Down(_)) && p.popup.is_none() {
@@ -900,7 +959,11 @@ impl Window {
         let modes = self.screens.get(&p.pane).and_then(|s| s.parser.as_ref()).map(|s| (s.screen().mouse_protocol_mode(), s.screen().mouse_protocol_encoding()));
         let wants = modes.is_some_and(|m| m.0 != vt100::MouseProtocolMode::None);
         // with Shift, the mouse is ours (to select), as in most terminals
-        if !wants || m.modifiers.contains(KeyModifiers::SHIFT) {
+        let ours = !wants || m.modifiers.contains(KeyModifiers::SHIFT);
+        if matches!(m.kind, MouseEventKind::Moved) {
+            self.hovering(&p.pane, pr, pc, ours);
+        }
+        if ours {
             match m.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     self.selection = Some(Selection { pane: p.pane.clone(), from: (pr, pc), to: (pr, pc) });
@@ -918,6 +981,27 @@ impl Window {
             link.send(&args)?;
         }
         Ok(())
+    }
+
+    /// The mouse moved over a terminal: if it is on a word that names a file, and a click would open it, ask about it.
+    fn hovering(&mut self, pane: &str, row: u16, col: u16, ours: bool) {
+        self.cursor = Some((pane.to_string(), row, col));
+        let word = if ours { self.screens.get(pane).and_then(Screen::shown).and_then(|s| path_at(&row_chars(s.screen(), row), col as usize)) } else { None };
+        let Some((name, _, span)) = word else {
+            if self.hover.take().is_some() {
+                self.dirty = true;
+            }
+            return;
+        };
+        let at = (pane.to_string(), row, span);
+        if self.hover.as_ref() != Some(&at) {
+            if self.hover.take().is_some() {
+                self.dirty = true;
+            }
+            if let Some(asks) = &self.asks {
+                asks.send((at, name)).ok();
+            }
+        }
     }
 
     /// The sidebar or the rail whose inner edge is at this cell (its line, or the gap beside it): (pane, is the rail).
@@ -1004,6 +1088,16 @@ impl Window {
             let r = self.rect(p);
             if let Some(scr) = self.screens.get(&p.pane) && let Some(s) = scr.shown() {
                 paint(s.screen(), f.buffer_mut(), r, ground);
+                // a file name under the mouse, while the text there is still the same
+                if let Some((pane, row, span)) = &self.hover && *pane == p.pane
+                    && path_at(&row_chars(s.screen(), *row), span.0).is_some_and(|w| w.2 == *span)
+                {
+                    for c in span.0..span.1.min(r.width as usize) {
+                        if let Some(b) = f.buffer_mut().cell_mut((r.x + c as u16, r.y + row)) {
+                            b.modifier.insert(Modifier::UNDERLINED);
+                        }
+                    }
+                }
                 if scr.back > 0 {
                     let badge = format!(" ↑ {} ", scr.back);
                     let x = (r.x + r.width).saturating_sub(Span::raw(&badge).width() as u16);
@@ -1175,6 +1269,8 @@ mod tests {
         assert_eq!(path_word(&row("a.rs:12"), 1), Some(("a.rs".into(), Some(12))));
         assert_eq!(path_word(&row("see a.rs: next"), 5), Some(("a.rs".into(), None)));
         assert_eq!(path_word(&row("a b"), 1), None);
+        assert_eq!(path_at(&row("ver a.rs:12, ok"), 5).map(|w| w.2), Some((4, 11))); // the name and its line, not the comma
+        assert_eq!(path_at(&row("ver **a.rs** ok"), 6).map(|w| w.2), Some((6, 10)));
 
         let dir = env::temp_dir().join(format!("orcux-links-{}", std::process::id()));
         fs::remove_dir_all(&dir).ok();
