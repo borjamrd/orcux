@@ -27,6 +27,7 @@ Everything beyond the [README](../README.md). `orcux help` and `Opt+o` list ever
 | click | select a row, or the pane you work in; again on a row, open it |
 | click on a tab, on `+` | show that tab, open a new one |
 | right click on a tab | give it a name; empty, it shows what its agent calls the conversation, or its program |
+| click on a file path in a terminal | show it in the viewer of the files (the one of `f` and Enter, where `c` comments a line); `src/a.rs:12` opens on line 12; `~`, absolute paths and those from the terminal's folder or the worktree's work; a file that git ignores or that is outside the repo is shown as it is, not as a change; a name that is a file is underlined under the mouse; a click on any other word does nothing. Only in `orcux window`; with Shift in programs that use the mouse, as when selecting |
 | click on a port in the right panel | open it in the browser |
 | drag the line beside the sidebar or the right panel | make it wider or narrower; orcux keeps the width |
 | wheel | the terminal's history; any key goes back |

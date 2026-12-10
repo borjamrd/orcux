@@ -1711,7 +1711,8 @@ fn cli(a: &[&str]) -> Res<()> {
         ["dialog", "openpr", id] => tui::dialog_open_pr(&find(Some(id))?),
         ["dialog", "pr", repo, branch, label, login] => tui::dialog_pr(Path::new(repo), branch, label, login),
         ["dialog", "view", url] => tui::dialog_view(url),
-        ["dialog", "diff", dir, path] => review::show(Path::new(dir), path),
+        ["dialog", "diff", dir, path] => review::show(Path::new(dir), path, None),
+        ["dialog", "diff", dir, path, line] => review::show(Path::new(dir), path, line.parse().ok()),
         ["dialog", "close"] => tui::dialog_close(),
         ["dialog", "error", text] => tui::dialog_error(text),
         ["new", name, rest @ ..] => {

@@ -33,6 +33,7 @@ pub static ES: Text = Text {
             ("Opt+a / Opt+d", "pestaña anterior / siguiente"),
             ("Opt+q", "cerrar la pestaña"),
             ("clic derecho en una pestaña", "darle un nombre"),
+            ("clic en una ruta de archivo", "mostrarla en el visor (ruta:12 va a la línea 12)"),
             ("Opt+o", "ver los comandos disponibles"),
         ]),
         ("Panel de PRs", &[
