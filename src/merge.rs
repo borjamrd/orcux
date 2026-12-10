@@ -72,7 +72,7 @@ fn on(dir: &Path) -> Option<String> {
 
 /// Where a branch is checked out.
 fn checkout_of(repo: &Path, branch: &str) -> Res<Option<PathBuf>> {
-    let list = git(repo, &["worktree", "list", "--porcelain"])?;
+    let list = git_again(repo, &["worktree", "list", "--porcelain"])?;
     Ok(list.split("\n\n").find(|b| b.lines().any(|l| l == format!("branch refs/heads/{branch}")))
         .and_then(|b| b.lines().next()?.strip_prefix("worktree ").map(PathBuf::from)))
 }

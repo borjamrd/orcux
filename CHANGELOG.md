@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Removing a worktree while another one is being made no longer fails with git's "failed to read .git/worktrees/x/commondir".
 - `/` among the files of a worktree (`f`) searches them by name or folder.
 - `CONTRIBUTING.md`.
 - In `orcux window`, a click on a file path in a terminal shows it in the viewer of the files (`src/a.rs:12` on its line), with its comments for the agent. A file that git ignores, or outside the repo, is shown as it is. A name that is a file is underlined while the mouse is over it.

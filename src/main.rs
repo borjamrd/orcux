@@ -578,8 +578,9 @@ fn add_worktree(repo: &Path, name: &str, path: &str, base: Option<&str>) -> Res<
     }
 }
 
-/// `git worktree remove`, again if a worktree being made or removed at the same moment broke it, as `add_worktree`.
-fn remove_worktree(repo: &Path, args: &[&str]) -> Res<()> {
+/// A git command that reads the worktrees (`worktree list`, `worktree remove`), again if one being made or removed at
+/// the same moment broke it, as `add_worktree`.
+pub fn git_again(repo: &Path, args: &[&str]) -> Res<String> {
     let mut tries = 0;
     loop {
         match git(repo, args) {
@@ -587,7 +588,7 @@ fn remove_worktree(repo: &Path, args: &[&str]) -> Res<()> {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(100 * tries));
             }
-            r => return r.map(|_| ()),
+            r => return r,
         }
     }
 }
@@ -754,7 +755,7 @@ pub fn remove_then(w: &Wt, force: bool, folder: bool, config: &config::Config, l
         }
         let p = path.to_str().ok_or(tr().non_utf8)?;
         // git would delete it with everything inside, also another worktree in an ignored folder
-        let others = git(&w.repo, &["worktree", "list", "--porcelain"])?;
+        let others = git_again(&w.repo, &["worktree", "list", "--porcelain"])?;
         let others = others.lines().filter_map(|l| l.strip_prefix("worktree ")).map(PathBuf::from).chain(load().into_iter().map(|w| w.path()));
         if let Some(inside) = others.map(|o| real(&o)).find(|o| *o != real(&path) && o.starts_with(real(&path))) {
             return Err((tr().has_inside)(&tilde(&inside)));
@@ -768,7 +769,7 @@ pub fn remove_then(w: &Wt, force: bool, folder: bool, config: &config::Config, l
         }
         last()?;
         let args: &[&str] = if force { &["worktree", "remove", "--force", p] } else { &["worktree", "remove", p] };
-        remove_worktree(&w.repo, args)?; // first: if it fails, its terminal stays
+        git_again(&w.repo, args)?; // first: if it fails, its terminal stays
     } else {
         git(&w.repo, &["worktree", "prune"])?;
     }
@@ -1873,6 +1874,29 @@ fn cli(a: &[&str]) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worktree_half_made_is_waited_for() {
+        let dir = env::temp_dir().join(format!("orcux-half-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        let repo = dir.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]).unwrap();
+        git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]).unwrap();
+        git(&repo, &["worktree", "add", "-q", "../other", "-b", "other"]).unwrap();
+        // another orcux is making it: git wrote the file and not yet what goes in it
+        let half = repo.join(".git/worktrees/other/commondir");
+        let whole = fs::read(&half).unwrap();
+        fs::write(&half, "").unwrap();
+        let finish = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            fs::write(half, whole).unwrap();
+        });
+        let list = git_again(&repo, &["worktree", "list", "--porcelain"]);
+        finish.join().unwrap();
+        assert!(list.as_ref().is_ok_and(|l| l.contains("branch refs/heads/other")), "{list:?}");
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn the_person_is_the_client_used_last() {
