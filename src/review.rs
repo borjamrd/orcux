@@ -2,7 +2,10 @@
 //! worktree as one prompt, left in its input without Enter: the person reads it before sending.
 use crate::{i18n::tr, theme, *};
 use ratatui::{
-    crossterm::event::KeyCode,
+    crossterm::{
+        event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
+        execute,
+    },
     prelude::*,
     widgets::Paragraph,
 };
@@ -101,6 +104,44 @@ pub fn prompt(path: &str, rows: &[Row], notes: &BTreeMap<usize, String>) -> Stri
     s
 }
 
+/// Which chars of row `i`, of `len`, a selection from `a` to `b` (row, char) covers: [from, to).
+fn part(a: (usize, usize), b: (usize, usize), i: usize, len: usize) -> Option<(usize, usize)> {
+    let (from, to) = if a <= b { (a, b) } else { (b, a) };
+    if i < from.0 || i > to.0 {
+        return None;
+    }
+    let s = if i == from.0 { from.1.min(len) } else { 0 };
+    let e = if i == to.0 { (to.1 + 1).min(len) } else { len };
+    Some((s, e.max(s)))
+}
+
+/// The text of a selection, as the file has it: no line numbers, no signs.
+fn clip(rows: &[Row], a: (usize, usize), b: (usize, usize)) -> String {
+    let (from, to) = if a <= b { (a, b) } else { (b, a) };
+    (from.0..=to.0).filter_map(|i| {
+        let chars: Vec<char> = rows.get(i)?.text.chars().collect();
+        let (s, e) = part(a, b, i, chars.len())?;
+        Some(chars[s..e].iter().collect::<String>())
+    }).collect::<Vec<_>>().join("\n")
+}
+
+enum Input {
+    Key(KeyCode),
+    Mouse(MouseEventKind, u16, u16),
+    Other,
+}
+
+/// The next key press or mouse action. Ctrl-C and Meta keys count as Esc.
+fn input() -> Res<Input> {
+    Ok(match event::read().map_err(|e| e.to_string())? {
+        Event::Key(k) if k.kind == KeyEventKind::Press => {
+            Input::Key(if k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) { KeyCode::Esc } else { k.code })
+        }
+        Event::Mouse(m) => Input::Mouse(m.kind, m.column, m.row),
+        _ => Input::Other,
+    })
+}
+
 /// `orcux dialog diff <dir> <path> [line]`: on that line if it is given, else on the first change.
 pub fn show(dir: &Path, path: &str, at: Option<u32>) -> Res<()> {
     let rows = read(dir, path);
@@ -113,7 +154,11 @@ pub fn show(dir: &Path, path: &str, at: Option<u32>) -> Res<()> {
         .or_else(|| rows.iter().position(|r| matches!(r.kind, Kind::Add | Kind::Del)))
         .unwrap_or(0);
     let (mut top, mut notes, mut typing) = (0usize, BTreeMap::<usize, String>::new(), None::<String>);
+    // what the mouse selects: from where to where, as (row, char of its text); what is on each line of the body now
+    let (mut drag, mut dragged, mut copied) = (None::<((usize, usize), (usize, usize))>, false, None::<usize>);
+    let mut lay = (Rect::default(), Vec::<Option<usize>>::new());
     tui::dialog(|term| {
+        execute!(std::io::stdout(), EnableMouseCapture).ok();
         loop {
             term.draw(|f| {
                 let [head, body, foot] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(f.area());
@@ -133,7 +178,9 @@ pub fn show(dir: &Path, path: &str, at: Option<u32>) -> Res<()> {
                 };
                 if sel < top { top = sel; }
                 while top < sel && !shown(top).iter().any(|(i, n)| *i == sel && (!*n || typing.is_none())) { top += 1; }
-                let lines: Vec<Line> = shown(top).into_iter().map(|(i, is_note)| {
+                let slots = shown(top);
+                lay = (body, slots.iter().map(|(i, n)| (!*n).then_some(*i)).collect());
+                let lines: Vec<Line> = slots.into_iter().map(|(i, is_note)| {
                     let r = &rows[i];
                     if is_note {
                         let text = if i == sel && let Some(t) = &typing { format!("{t}▏") } else { notes.get(&i).cloned().unwrap_or_default() };
@@ -148,15 +195,84 @@ pub fn show(dir: &Path, path: &str, at: Option<u32>) -> Res<()> {
                     };
                     let num = r.line.map(|n| format!("{n:>6} ")).unwrap_or_else(|| " ".repeat(7));
                     let mark = if notes.contains_key(&i) { "✎" } else { " " };
-                    let mut l = Line::from(vec![Span::styled(num, Style::new().fg(muted)), Span::styled(mark, Style::new().fg(note)), Span::styled(format!("{sign}{}", r.text), Style::new().fg(color))]);
+                    let (text, st) = (&r.text, Style::new().fg(color));
+                    let mut l = Line::from(vec![Span::styled(num, Style::new().fg(muted)), Span::styled(mark, Style::new().fg(note))]);
+                    match drag.and_then(|(a, b)| part(a, b, i, text.chars().count())) {
+                        Some((s, e)) => {
+                            let c: Vec<char> = text.chars().collect();
+                            l.push_span(Span::styled(format!("{sign}{}", c[..s].iter().collect::<String>()), st));
+                            l.push_span(Span::styled(c[s..e].iter().collect::<String>(), st.add_modifier(Modifier::REVERSED)));
+                            l.push_span(Span::styled(c[e..].iter().collect::<String>(), st));
+                        }
+                        None => l.push_span(Span::styled(format!("{sign}{text}"), st)),
+                    }
                     if i == sel { l = l.bg(selected); }
                     l
                 }).collect();
                 f.render_widget(Paragraph::new(lines), body);
-                let hint = if typing.is_some() { tr().review_typing } else { tr().review_keys };
+                let hint = match (&typing, copied) {
+                    (Some(_), _) => tr().review_typing.to_string(),
+                    (None, Some(n)) => (tr().review_copied)(n),
+                    _ => tr().review_keys.to_string(),
+                };
                 f.render_widget(Line::from(Span::styled(format!(" {hint}"), Style::new().fg(muted))), foot);
             }).map_err(|e| e.to_string())?;
-            let Some(k) = tui::key()? else { continue };
+            let last = rows.len().saturating_sub(1);
+            let k = match input()? {
+                Input::Key(k) => {
+                    copied = None;
+                    k
+                }
+                Input::Mouse(kind, col, row) => {
+                    if typing.is_some() {
+                        continue;
+                    }
+                    let (body, slots) = &lay;
+                    let height = body.height as usize;
+                    // the row and the char under the mouse; above or below the body, its first or last line
+                    let at = |col: u16, row: u16| -> Option<(usize, usize)> {
+                        let line = ((row.max(body.y) - body.y) as usize).min(slots.len().saturating_sub(1));
+                        let i = slots.get(..=line)?.iter().rev().find_map(|s| *s)?;
+                        let gutter = if matches!(rows[i].kind, Kind::Hunk | Kind::Head) { 8 } else { 9 }; // number, mark, sign
+                        Some((i, (col.saturating_sub(body.x + gutter) as usize).min(rows[i].text.chars().count())))
+                    };
+                    // the view moves, and the selected line stays in it
+                    let mut scroll = |by: isize| {
+                        top = top.saturating_add_signed(by).min(last);
+                        sel = sel.clamp(top, (top + height.saturating_sub(1)).min(last));
+                    };
+                    match kind {
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            drag = at(col, row).map(|p| (p, p));
+                            dragged = false;
+                            if let Some((p, _)) = drag {
+                                sel = p.0;
+                            }
+                        }
+                        MouseEventKind::Drag(MouseButton::Left) => {
+                            if row <= body.y { scroll(-1) } else if row + 1 >= body.bottom() { scroll(1) }
+                            if let (Some((a, _)), Some(p)) = (drag, at(col, row)) {
+                                (drag, dragged) = (Some((a, p)), true);
+                            }
+                        }
+                        MouseEventKind::Up(MouseButton::Left) => {
+                            if dragged && let Some((a, b)) = drag {
+                                let text = clip(&rows, a, b);
+                                crate::window::copy(&text);
+                                copied = Some(text.lines().count());
+                            } else {
+                                drag = None;
+                            }
+                            dragged = false;
+                        }
+                        MouseEventKind::ScrollDown => scroll(3),
+                        MouseEventKind::ScrollUp => scroll(-3),
+                        _ => {}
+                    }
+                    continue;
+                }
+                Input::Other => continue,
+            };
             if let Some(t) = &mut typing {
                 match k {
                     KeyCode::Enter => {
@@ -172,7 +288,6 @@ pub fn show(dir: &Path, path: &str, at: Option<u32>) -> Res<()> {
                 continue;
             }
             let page = term.size().map(|s| s.height as usize).unwrap_or(20).saturating_sub(4);
-            let last = rows.len().saturating_sub(1);
             match k {
                 KeyCode::Down | KeyCode::Char('j') => sel = (sel + 1).min(last),
                 KeyCode::Up | KeyCode::Char('k') => sel = sel.saturating_sub(1),
@@ -188,6 +303,7 @@ pub fn show(dir: &Path, path: &str, at: Option<u32>) -> Res<()> {
                 _ => {}
             }
         }
+        execute!(std::io::stdout(), DisableMouseCapture).ok();
         if notes.is_empty() {
             return Ok(());
         }
@@ -245,6 +361,17 @@ mod tests {
         assert_eq!(kinds("t.md"), [Kind::Hunk, Kind::Del, Kind::Add]); // changed
         assert_eq!(read(&repo, "tmp/log.md").iter().map(|r| r.line).collect::<Vec<_>>(), [Some(1), Some(2)]);
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_selection_is_the_text_and_nothing_else() {
+        let r = whole("one two\nthree\nfour five");
+        assert_eq!(clip(&r, (0, 4), (2, 3)), "two\nthree\nfour");
+        assert_eq!(clip(&r, (0, 0), (0, 2)), "one");
+        assert_eq!(clip(&r, (2, 3), (0, 4)), "two\nthree\nfour"); // dragged upwards
+        assert_eq!(clip(&r, (1, 2), (1, 99)), "ree"); // past the end of the line
+        assert_eq!(part((0, 4), (2, 3), 1, 5), Some((0, 5)));
+        assert_eq!(part((0, 4), (2, 3), 3, 5), None);
     }
 
     #[test]

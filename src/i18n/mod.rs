@@ -248,6 +248,7 @@ pub struct Text {
     pub review_removed: fn(u32) -> String,
     pub review_count: fn(usize) -> String,
     pub review_keys: &'static str,
+    pub review_copied: fn(usize) -> String,
     pub review_typing: &'static str,
     /// send n comments to the agent of a worktree?
     pub review_ask: fn(usize, &str) -> String,

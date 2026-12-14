@@ -556,7 +556,7 @@ fn paste_file(text: &str) -> Option<std::path::PathBuf> {
 }
 
 /// The text goes to the clipboard of the computer: its own program if there is one, else the terminal (OSC 52).
-fn copy(text: &str) {
+pub(crate) fn copy(text: &str) {
     let tools: [&[&str]; 3] = [&["pbcopy"], &["wl-copy"], &["xclip", "-selection", "clipboard"]];
     for t in tools {
         if let Ok(mut c) = Command::new(t[0]).args(&t[1..]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {

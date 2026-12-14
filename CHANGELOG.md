@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In the viewer of a file (`f` and Enter, or a click on a path), dragging the mouse selects text and copies it to the clipboard, without line numbers or signs. The wheel scrolls it.
 - Removing a worktree while another one is being made no longer fails with git's "failed to read .git/worktrees/x/commondir".
 - `/` among the files of a worktree (`f`) searches them by name or folder.
 - `CONTRIBUTING.md`.
