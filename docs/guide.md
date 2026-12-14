@@ -8,7 +8,7 @@ Everything beyond the [README](../README.md). `orcux help` and `Opt+o` list ever
 | --- | --- |
 | `n` / `N` | new worktree / new one from the selected one |
 | `⏎` | open the selected worktree |
-| `f` | the files of the selected worktree and their changes; Enter shows a diff, where `c` comments a line and the comments go to its agent on closing, without sending them |
+| `f` | the files of the selected worktree and their changes; Enter shows a diff, where `c` comments a line and the comments go to its agent on closing, without sending them, and dragging the mouse selects text and copies it (just the text, without line numbers or signs; the wheel scrolls) |
 | `/` among the files | search them by name or folder: every word must be in the path; arrows move, Enter shows the file, Esc goes back to the tree |
 | `m` | merge the selected worktree and delete it |
 | `e` | rename the selected worktree |
