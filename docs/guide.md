@@ -33,6 +33,16 @@ Everything beyond the [README](../README.md). `orcux help` and `Opt+o` list ever
 | wheel | the terminal's history; any key goes back |
 | drag | select and copy; with Shift in programs that use the mouse |
 
+## A color for each kind of project
+
+```sh
+orcux color ~/code/personal violet   # every repo in that folder; a repo alone works too
+orcux color                          # which folders have one, and the colors there are
+orcux color ~/code/personal none     # as before
+```
+
+While one of their worktrees is on screen, the frame of the terminal and its bar in the sidebar have that color, and the badges of those repos always. With several folders around a repo, the closest one counts. The colors are `violet`, `teal` and `pink`: the others already mean something.
+
 ## The first time
 
 `orcux` inside a repo adds it as your first project, and the empty screen lists the first steps, each with its key: add a project (`A`), import the worktrees you already had in it, made by hand or by another tool (`i`, which git lists; nothing is moved), choose your agent (`a`), teach orcux to every agent (`s`), create your first worktree (`n`). Each one is ticked by what is there, and the list goes away with the first worktree orcux makes, or with `x`. `i` works later too, for repos you add, and `orcux import --found [--yes]` does it from a terminal. Removing an imported worktree (`d`) only takes it out of orcux; tick the box with space, or run `orcux rm <wt> --folder`, to delete its folder too (git does it, says no while it has changes, and keeps the branch).

@@ -68,6 +68,15 @@ fn the_window_is_drawn_by_orcux() {
     lab.orcux(&["show", "feat-a"]);
     let term = pane_of(&lab, "repo/feat-a");
     until("the terminal focused", || lab.tmux(&["display-message", "-p", "-t", "=orcux:", "#{@orcux}"]).trim() == "repo/feat-a");
+
+    // the frame takes the color of the folder of its repo, the corner of the bottom too, and leaves it
+    let corner = || lab.tmux(&["capture-pane", "-p", "-e", "-t", "=outer:"]).lines().last().unwrap_or_default().contains("183;138;247");
+    let folder = lab.dir.display().to_string();
+    assert!(!corner());
+    lab.orcux(&["color", &folder, "violet"]);
+    until("a violet frame", corner);
+    lab.orcux(&["color", &folder, "none"]);
+    until("the frame as before", || !corner());
     keys(&lab, "echo hi-window\r");
     until("typed through the window", || lab.tmux(&["capture-pane", "-p", "-t", &term]).contains("hi-window\n"));
     let geo = lab.tmux(&["display-message", "-p", "-t", &term, "#{pane_left} #{pane_width} #{pane_height}"]);

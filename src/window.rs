@@ -668,6 +668,8 @@ struct Window {
     me: String,
     /// the tabs of the shown worktree: asked when the layout or the tab bar change, not at every frame
     tabs: Vec<Pane>,
+    /// the color of that worktree, for the frame
+    accent: u32,
     /// the file name under the mouse, underlined to say that a click opens it
     hover: Option<Hover>,
     /// the cell under the mouse: pane, row, column; an answer about another cell is late
@@ -678,7 +680,7 @@ struct Window {
 
 impl Window {
     fn new() -> Window {
-        Window { screens: HashMap::new(), places: vec![], expect: None, capture: (String::new(), vec![]), top: 1, size: (0, 0), spots: vec![], dirty: true, selection: None, resizing: None, me: String::new(), tabs: vec![], hover: None, cursor: None, asks: None }
+        Window { screens: HashMap::new(), places: vec![], expect: None, capture: (String::new(), vec![]), top: 1, size: (0, 0), spots: vec![], dirty: true, selection: None, resizing: None, me: String::new(), tabs: vec![], accent: theme::CURRENT, hover: None, cursor: None, asks: None }
     }
 
     /// The screen of that pane and its cursor at the same moment: one line, so tmux reads nothing in between.
@@ -743,6 +745,7 @@ impl Window {
     fn relayout(&mut self, link: &mut Link) -> Res<()> {
         self.places = places();
         let shown = self.places.iter().find(|p| p.shown && p.popup.is_none() && p.mark != "__sidebar" && p.mark != "__prs").map(|p| p.mark.clone());
+        self.accent = shown.as_deref().map_or(theme::CURRENT, theme::accent_of);
         self.tabs = shown.filter(|m| !m.is_empty()).map(|m| tabs(&m)).unwrap_or_default();
         let live: Vec<(String, (u16, u16))> = self.places.iter().map(|p| (p.pane.clone(), (p.at.3, p.at.2))).collect();
         self.screens.retain(|id, _| live.iter().any(|l| &l.0 == id));
@@ -1120,9 +1123,9 @@ impl Window {
         let terminal = shown.iter().find(|p| p.mark != "__sidebar" && p.mark != "__prs");
         let buf = f.buffer_mut();
         let put = |buf: &mut Buffer, x: u16, y: u16, s: &str, st: Style| { if let Some(c) = buf.cell_mut((x, y)) { c.set_symbol(s).set_style(st); } };
-        // the accent while the terminal has the focus
+        // the color of its worktree while the terminal has the focus
         let focused = terminal.is_some_and(|t| t.active);
-        let line = Style::new().fg(if focused { blue } else { Color::from_u32(theme::LINE) });
+        let line = Style::new().fg(Color::from_u32(if focused { self.accent } else { theme::LINE }));
         let (left, right) = (side.unwrap_or(0), rail.unwrap_or(area.width.saturating_sub(1)));
         let bottom = area.height.saturating_sub(1);
         for x in left..=right {
