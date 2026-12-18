@@ -278,6 +278,10 @@ pub struct Text {
     pub lang_now: fn(&str, &str) -> String,
     pub lang_bad: fn(&str, &str) -> String,
     pub icons_now: fn(&str, &str) -> String,
+    /// a folder, its color and how many repos it has
+    pub color_now: fn(&str, &str, usize) -> String,
+    pub colors_all: fn(&str) -> String,
+    pub color_bad: fn(&str, &str) -> String,
     pub rm_dirty: fn(&str) -> String,
     pub rm_main: fn(&str) -> String,
     pub rm_locked: fn(&str) -> String,

@@ -1491,7 +1491,8 @@ pub fn tab_bar() -> String {
         }
     }
     let (blue, foam, muted, hull) = (hex(theme::CURRENT), hex(theme::FOAM), hex(theme::MUTED), hex(theme::HULL));
-    let (line, plain) = (format!("#[default]#[fg={blue}]"), "#[default]".to_string());
+    let accent = term.as_ref().map_or(theme::CURRENT, |t| theme::accent_of(&t.1));
+    let (line, plain) = (format!("#[default]#[fg={}]", hex(accent)), "#[default]".to_string());
     let mut b = Bar { s: String::new(), at: 0 };
     b.put(&format!("#[fg={blue}]"), "  ⢎");
     b.put(&format!("#[fg={foam}]"), "⡱ ");
@@ -1767,6 +1768,19 @@ fn cli(a: &[&str]) -> Res<()> {
         ["icons", which] if theme::ICONS.contains(which) => {
             theme::set_icons(which)?;
             restart_panes()
+        }
+        ["color"] => {
+            for (dir, color, n) in theme::Colors::read().list(&repos()) {
+                println!("{}", (tr().color_now)(&tilde(dir), color, n));
+            }
+            println!("{}", (tr().colors_all)(&theme::accents()));
+            Ok(())
+        }
+        ["color", dir, which] => {
+            let dir = theme::set_color(dir, which)?;
+            let n = repos().iter().filter(|r| r.starts_with(&dir)).count();
+            println!("{}", (tr().color_now)(&tilde(&dir), which, n));
+            Ok(())
         }
         ["engine"] => {
             println!("{}", (tr().engine_now)(mux::chosen(), &mux::ENGINES.join(", ")));

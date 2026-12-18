@@ -291,6 +291,32 @@ fn a_new_language_keeps_the_sidebar() {
 }
 
 #[test]
+fn a_folder_gives_its_color_to_the_frame() {
+    let Some(lab) = ready() else { return };
+    lab.orcux(&["new", "alpha"]);
+    lab.tmux(&["-L", "outer", "-f", "/dev/null", "new-session", "-d", "-s", "o", "-x", "160", "-y", "40", &format!("env -u TMUX '{ORCUX}'")]);
+    let screen = |mark: &str| {
+        let all = lab.tmux(&["list-panes", "-a", "-F", "#{pane_id} #{@orcux}"]);
+        all.lines().find_map(|l| l.strip_suffix(&format!(" {mark}"))).map(|p| lab.tmux(&["capture-pane", "-p", "-e", "-t", p])).unwrap_or_default()
+    };
+    let bar = || lab.tmux(&["show-option", "-qv", "-t", "=orcux:", "@orcux_bar"]);
+    // the sides are drawn by the sidebar and the panel, the top by the tab bar: the three change, by themselves
+    let violet = || [screen("__sidebar").contains("183;138;247"), screen("__prs").contains("183;138;247"), bar().contains("#b78af7")];
+    lab.orcux(&["show", "alpha"]);
+    until("the interface", || screen("__sidebar").contains("alpha") && screen("__prs").contains("to review"));
+    assert_eq!(violet(), [false; 3]);
+    let folder = lab.dir.display().to_string();
+    assert!(says(&any(&lab, &["color", &folder, "violet"])).contains("violet (repos: 1)"));
+    until("violet", || violet() == [true; 3]);
+    assert!(says(&any(&lab, &["color"])).contains("violet (repos: 1)"));
+    // what does not exist changes nothing
+    assert!(!any(&lab, &["color", &folder, "blue"]).status.success() && !any(&lab, &["color", "/nowhere", "teal"]).status.success());
+    assert_eq!(violet(), [true; 3]);
+    lab.orcux(&["color", &folder, "none"]);
+    until("as before", || violet() == [false; 3]);
+}
+
+#[test]
 fn a_rename_moves_the_folder_and_the_branch_and_keeps_its_children() {
     let Some(lab) = ready() else { return };
     let repo = lab.dir.join("repo");

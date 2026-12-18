@@ -122,12 +122,12 @@ fn blocks(f: &mut Frame, area: Rect, items: Vec<(Vec<Line>, bool)>, active: bool
     spans.into_iter().map(|(a, b)| (row(a), row(b))).collect() // where each block is on screen: [from, to)
 }
 
-/// The line beside the terminal, in the accent, over column `x` of this pane: it keeps what is behind it.
-fn edge(f: &mut Frame, x: u16) {
+/// The line beside the terminal, in the color of its worktree, over column `x` of this pane: it keeps what is behind it.
+fn edge(f: &mut Frame, x: u16, accent: u32) {
     let area = f.area();
     for y in area.y..area.bottom() {
         if let Some(c) = f.buffer_mut().cell_mut((x, y)) {
-            c.set_symbol("│").set_fg(CURRENT);
+            c.set_symbol("│").set_fg(Color::from_u32(accent));
         }
     }
 }
@@ -273,7 +273,7 @@ impl Wakes {
     /// Whether a state file changed, or the branch or the folder of a worktree (looked at less often).
     fn changed(&mut self) -> bool {
         let mut h = DefaultHasher::new();
-        for f in ["worktrees.tsv", "repos", "folded", "lang", "icons"] {
+        for f in ["worktrees.tsv", "repos", "folded", "lang", "icons", "colors"] {
             fs::metadata(state_dir().join(f)).and_then(|m| m.modified()).ok().hash(&mut h);
         }
         fs::metadata(prs::cache_file()).and_then(|m| m.modified()).ok().hash(&mut h);
@@ -356,6 +356,7 @@ struct App {
     missing: bool,
     /// last tab bar sent to tmux
     bar: String,
+    colors: theme::Colors,
     /// the files of a worktree, in place of the list
     files: Option<FilesView>,
     /// where each row was drawn, for the mouse: [from, to) and which row
@@ -586,6 +587,7 @@ impl App {
     fn refresh(&mut self) {
         self.wts = load();
         let wts = self.wts.clone();
+        self.colors = theme::Colors::read();
         let key = |r: &Row| match r {
             Row::Folder(p, ..) | Row::Repo(p, _) => p.to_string_lossy().to_string(),
             Row::Wt(w, _) => w.id(),
@@ -816,10 +818,10 @@ impl App {
         } else if let Some(s) = self.foremost(&id).map(Pane::look).filter(|s| *s != State::Idle) {
             right.push(fg(format!("{} ", look(s).0), look(s).1));
         }
-        // the one in the terminal: a bar of the accent at the edge and its name in bold, wherever the selection is
+        // the one in the terminal: a bar of its color at the edge and its name in bold, wherever the selection is
         let shown = id == self.visible;
         let name = if shown { w.name.clone().bold().fg(FOAM) } else if tabs > 0 || selected { fg(w.name.clone(), FOAM) } else { fg(w.name.clone(), MUTED) };
-        let bar = || if shown { fg("▎", CURRENT) } else { " ".into() };
+        let bar = || if shown { fg("▎", Color::from_u32(self.colors.accent(&w.repo))) } else { " ".into() };
         let (last, above) = trail.split_last().unwrap_or((&true, &[]));
         let stem: String = above.iter().map(|l| if *l { "    " } else { "│   " }).collect();
         let branch = format!("{stem}{}", if *last { "╰── " } else { "├── " });
@@ -844,7 +846,7 @@ impl App {
         let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
         let mut h = DefaultHasher::new();
         name.hash(&mut h);
-        let color = if wts > 0 { Color::from_u32(theme::BADGES[h.finish() as usize % theme::BADGES.len()]) } else { WAKE };
+        let color = if wts > 0 { Color::from_u32(self.colors.badge(p, h.finish() as usize)) } else { WAKE };
         let ink = if wts > 0 { ABYSS } else { MUTED };
         let right = self.summary(|x| x == p, folded);
         let end = |s: &'static str| if s.is_empty() { Span::raw(" ").bg(color) } else { fg(s, color) };
@@ -867,11 +869,12 @@ impl App {
             Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1), Constraint::Length(tall), Constraint::Length(1), Constraint::Length(lines),
         ]).areas(f.area());
         let right = f.area().right().saturating_sub(1);
+        let accent = self.wts.iter().find(|w| w.id() == self.visible).map_or(theme::CURRENT, |w| self.colors.accent(&w.repo));
         f.render_widget(Paragraph::new(sum), Rect { width: below.width.saturating_sub(1), ..below });
         let list = Rect { width: list.width.saturating_sub(1), ..list };
         if let Some(v) = &self.files {
             *self.at.borrow_mut() = v.draw(f, Rect { height: list.height + 1, ..list }, foot, self.active);
-            edge(f, right);
+            edge(f, right, accent);
             return;
         }
         let w = f.area().width - 1; // the last column is the line
@@ -909,7 +912,7 @@ impl App {
         } else {
             f.render_widget(Paragraph::new(self.msg.as_str()).wrap(Wrap { trim: true }).fg(CORAL), foot);
         }
-        edge(f, right);
+        edge(f, right, accent);
     }
 
     fn popup(&mut self, title: &str, size: (u32, u32), args: &[&str]) {
@@ -977,7 +980,7 @@ pub fn run() -> Res<()> {
     let mut app = App {
         rows: vec![], sel: 1, msg: String::new(), seen: HashMap::new(), told: HashMap::new(), keeper: restore::Keeper::start(), started: false, clock: (Instant::now(), prs::now()), live: HashMap::new(),
         prs: Cache::default(), active: true, busy: HashMap::new(),
-        visible: String::new(), missing: false, bar: String::new(), wts: vec![], files: None, at: Default::default(),
+        visible: String::new(), missing: false, bar: String::new(), colors: Default::default(), wts: vec![], files: None, at: Default::default(),
     };
     let (mut last, binary) = (Instant::now(), Binary::now());
     app.refresh();
@@ -1554,14 +1557,20 @@ pub fn welcome() -> Res<()> {
 }
 
 /// Waits until the rail has something to do: a key, or None to draw again.
-fn rail_input(wakes: &mut Wakes, binary: &Binary, focused: &mut bool, busy: bool, ports: &mut listen::Ports) -> Option<Input> {
+fn rail_input(wakes: &mut Wakes, binary: &Binary, focused: &mut bool, busy: bool, ports: &mut listen::Ports, accent: u32) -> Option<Input> {
     let since = Instant::now();
     // a terminal printed: a server may have started or stopped. Its ports are looked at a little later, and at
     // most every few seconds; nothing is looked at while nothing prints
     let mut news = false;
     loop {
         match wakes.next() {
-            Some(Wake::Tmux) => news = true,
+            Some(Wake::Tmux) => {
+                news = true;
+                // another worktree on screen, of another color
+                if theme::accent_on_screen() != accent {
+                    return None;
+                }
+            }
             Some(Wake::Input(i)) => return Some(i),
             Some(Wake::Focus) => {
                 let was = std::mem::replace(focused, active());
@@ -1612,15 +1621,16 @@ pub fn rail() -> Res<()> {
         if busy.as_ref().is_some_and(|b| b.is_finished()) {
             busy = None;
         }
+        let accent = theme::accent_on_screen();
         let (mut rows, mut served) = (vec![], vec![]);
         if let Err(e) = term.draw(|f| {
             (rows, served) = draw_rail(f, RailView { c: &c, wts: &wts, sel, active: focused, busy: busy.is_some(), msg: &msg, ports: &ports.list });
-            edge(f, f.area().x);
+            edge(f, f.area().x, accent);
         }) {
             break Err(e.to_string());
         }
         let view = |p: &Pr| popup(&format!("#{} {}", p.number, p.repo_name()), (100, 34), &["dialog", "view", &p.url]);
-        let k = match rail_input(&mut wakes, &binary, &mut focused, busy.is_some(), &mut ports) {
+        let k = match rail_input(&mut wakes, &binary, &mut focused, busy.is_some(), &mut ports, accent) {
             None => continue,
             Some(Input::Key(k)) => k,
             Some(Input::Wheel { down }) => if down { KeyCode::Down } else { KeyCode::Up },
